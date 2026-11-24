@@ -11,7 +11,9 @@ export const BUNDLED_WASI_FLAVOR = "wasm32-wasi" as const;
 let testOverridePath: string | undefined;
 
 export function bundledNativePackagePath(): string {
-  return fileURLToPath(new URL("./native/generated/index.js", import.meta.url));
+  return fileURLToPath(
+    new URL("../../native/generated/index.js", import.meta.url),
+  );
 }
 
 function truthy(value: string | undefined): boolean {

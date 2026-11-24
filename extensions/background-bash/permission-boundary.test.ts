@@ -88,7 +88,10 @@ test("published tool descriptions direct agents to await completion and bound mo
       bash.parameters?.properties?.monitor?.description ?? "",
       /occasional progress.*caps/i,
     );
-    assert.match(bashTask.description ?? "", /await.*background_bash_complete/i);
+    assert.match(
+      bashTask.description ?? "",
+      /await.*background_bash_complete/i,
+    );
   } finally {
     cleanup();
   }

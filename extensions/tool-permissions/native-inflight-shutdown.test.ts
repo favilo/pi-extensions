@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
+import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 
 test("an authorization resolved after shutdown cannot allow a tool call", async () => {
-  const native = createRequire(import.meta.url)("./native/generated/index.js");
+  const native = createRequire(import.meta.url)(
+    "../../native/generated/index.js",
+  );
   const handlers = new Map<
     string,
     (event: unknown, context: unknown) => unknown
@@ -28,6 +31,7 @@ test("an authorization resolved after shutdown cannot allow a tool call", async 
       registerEntryRenderer() {},
     },
     { authorizeToolCall: () => pending },
+    NATIVE_NODE_HOST,
   );
   const result = Promise.resolve(
     handlers.get("tool_call")!(

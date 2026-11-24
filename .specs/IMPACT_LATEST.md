@@ -9,8 +9,8 @@
 - `extensions/tool-permissions/native-registration.test.ts`: exercises registration loading, contract validation, and callback forwarding.
 - `extensions/tool-permissions/native-no-typescript-fallback.test.ts`: verifies failure behavior when native registration is unavailable or invalid.
 - `extensions/tool-permissions/index.test.ts`: stubs native registration during extension integration tests.
-- `extensions/tool-permissions/native/crates/tool-permissions-native/src/registration.rs`: registers event, command, and renderer callbacks.
-- `extensions/tool-permissions/native/crates/pi-api/src/bridge.rs`: provides the TypeScript bridge forwarding mechanism.
+- `native/crates/tool-permissions-native/src/registration.rs`: registers event, command, and renderer callbacks.
+- `native/crates/pi-api/src/bridge.rs`: provides the TypeScript bridge forwarding mechanism.
 
 ## Affected Stories
 

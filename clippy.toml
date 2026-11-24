@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "std::mem::transmute", reason = "Use typed conversions rather than reinterpreting values or extending lifetimes." },
+]

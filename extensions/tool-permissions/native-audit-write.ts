@@ -1,4 +1,4 @@
-import { writeAuditLine } from "./audit.ts";
+import { nodeHost, type NativeNodeHost } from "./node-host.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
 import {
   requireNativePackage,
@@ -36,30 +36,10 @@ export type AuditWriteResult = {
   records: number;
 };
 
-type NativeAuditRequest = {
-  version: number;
-  operation: string;
-  nonce: string;
-  homeDir: string;
-  now: string;
-  tool: string;
-  decision: string;
-  cwd: string;
-  path?: string;
-  command?: string;
-  reason?: string;
-  actorKind?: string;
-  childId?: string;
-  subcommand?: string;
-  pattern?: string;
-  scope?: string;
-  steering?: string;
-};
-
 type NativeAuditWrite = {
   writeAudit(
-    request: NativeAuditRequest,
-    append: (line: string) => boolean,
+    request: AuditWriteRequest,
+    host: NativeNodeHost,
   ): AuditWriteResult;
 };
 
@@ -111,35 +91,7 @@ export function recordPermissionAudit(
   }
   if (typeof native.writeAudit !== "function") return failed;
   try {
-    const result = native.writeAudit(
-      {
-        version: request.version,
-        operation: request.operation,
-        nonce: request.nonce,
-        homeDir: request.homeDir,
-        now: request.now,
-        tool: request.tool,
-        decision: request.decision,
-        cwd: request.cwd,
-        path: request.path,
-        command: request.command,
-        reason: request.reason,
-        actorKind: request.actorKind,
-        childId: request.childId,
-        subcommand: request.subcommand,
-        pattern: request.pattern,
-        scope: request.scope,
-        steering: request.steering,
-      },
-      (line) =>
-        writeAuditLine(
-          {
-            homeDir: request.homeDir,
-            now: () => new Date(request.now),
-          },
-          line,
-        ),
-    );
+    const result = native.writeAudit(request, nodeHost);
     return isAuditWriteResult(result, request) ? result : failed;
   } catch {
     return failed;

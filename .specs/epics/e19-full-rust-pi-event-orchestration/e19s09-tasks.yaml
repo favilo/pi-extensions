@@ -1,0 +1,26 @@
+story_id: e19s09
+title: Refactor TypeScript callbacks into minimal NodeHost capabilities
+status: todo
+bcps: 5
+spec: e19s09-minimize-typescript-host-bridges.md
+depends_on:
+  - e19s08
+tasks:
+  - id: 1
+    description: Inventory remaining production bridge callbacks and add classification and parity contracts.
+    verify: npm test -- extensions/tool-permissions
+    risk: P0
+    security: high
+    status: passing
+  - id: 2
+    description: Move generic host OS operations into strict typed pi_api::NodeHost capabilities while retaining Rust policy ownership.
+    verify: npm test -- extensions/tool-permissions
+    risk: P0
+    security: high
+    status: todo
+  - id: 3
+    description: Remove superseded policy-bearing TypeScript bridge callbacks after parity verification.
+    verify: npm run check
+    risk: P0
+    security: high
+    status: todo

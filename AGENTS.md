@@ -44,10 +44,10 @@ required absolute-path form.
 ## Rust
 
 - Format Rust and TypeScript with `npm run fmt`. That runs `cargo fmt` for
-  `extensions/tool-permissions/native` and Prettier for TypeScript.
+  `native` and Prettier for TypeScript.
 - `npm test` and `npm run check` run `cargo test` for
-  `extensions/tool-permissions/native`.
-- Declare every dependency in `extensions/tool-permissions/native/Cargo.toml`
+  `native`.
+- Declare every dependency in `native/Cargo.toml`
   under `[workspace.dependencies]`. Member crates use `dependency.workspace =
   true` and do not pin their own versions.
 - Use strong types. Prefer enums, newtypes, and typestate over bare strings so

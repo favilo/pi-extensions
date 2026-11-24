@@ -1,0 +1,20 @@
+{
+  "story_id": "e19s05",
+  "status": "accepted_with_scope_limits",
+  "plan": ".specs/tech-architecture/e19-TEST_PLAN_LATEST.md",
+  "performance": {
+    "status": "bounded_smoke_passed",
+    "evidence": "The fresh PTY run completed all waits with a five-second timeout per wait.",
+    "limitations": "The epic test plan defines NFR thresholds for e19s02 only. The smoke timeout is a liveness bound, not an approved latency or throughput SLO."
+  },
+  "reliability": {
+    "status": "passed_for_exercised_scenarios",
+    "evidence": "The final WASM dialog denied without executing the tool, removed the settled preview, and accepted another review after cancellation."
+  },
+  "operability": {
+    "status": "passed_for_exercised_scenarios",
+    "evidence": "The native build and npm run check passed; the fresh PTY confirmed native registration, a temporary policy write, and restored input after the editor exited.",
+    "limitations": "No production observability SLO was assessed."
+  },
+  "approval": "User accepted the observed responsiveness and bounded liveness evidence. No latency or throughput target is required for this story."
+}

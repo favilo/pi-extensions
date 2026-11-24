@@ -1,0 +1,148 @@
+use napi::bindgen_prelude::{
+    FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
+};
+use napi::{Env, Result};
+
+/// The exact Pi TUI shapes are deliberately opaque at this boundary. These
+/// aliases keep them constrained to named adapter methods instead of leaking
+/// generic JavaScript values through interactive permission services.
+type ConfirmOptions = Unknown<'static>;
+type CustomComponentFactory = Unknown<'static>;
+type HostEditorComponent = Unknown<'static>;
+type HostConfirmation = Unknown<'static>;
+type HostCustomPrompt = PromiseRaw<'static, ()>;
+
+type Confirm = FunctionRef<(String, String, ConfirmOptions), HostConfirmation>;
+type Custom = FunctionRef<FnArgs<(CustomComponentFactory,)>, HostCustomPrompt>;
+type Notify = FunctionRef<FnArgs<(String, String)>, ()>;
+type EditorComponent = FunctionRef<(), HostEditorComponent>;
+type DrawText = FnArgs<(String, u32)>;
+
+/// Draws prepared text using Pi's terminal width and styling rules.
+pub struct TextRenderer(FunctionRef<DrawText, Vec<String>>);
+
+impl TextRenderer {
+    pub(crate) fn from_host(source: &Object) -> Result<Self> {
+        Ok(Self(bind_required(source, "renderText")?))
+    }
+
+    /// Draw prepared text at the specified terminal width.
+    ///
+    /// # Errors
+    /// Returns an error if the host renderer is unavailable or cannot draw the text.
+    pub fn draw(&self, env: &Env, text: String, width: u32) -> Result<Vec<String>> {
+        self.0.borrow_back(env)?.call(FnArgs::from((text, width)))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UiError {
+    #[error("interactive UI capability is unavailable: {0}")]
+    CapabilityUnavailable(&'static str),
+}
+
+/// Environment-bound references to all capabilities required by a Rust-owned
+/// permission surface. The UI object is used only while constructing this
+/// value. References preserve the host receiver and can only be borrowed back
+/// on the live N-API environment.
+pub struct Ui {
+    confirm: Confirm,
+    custom: Custom,
+    notify: Notify,
+    editor_component: EditorComponent,
+}
+
+impl Ui {
+    /// Invoke confirmation without requiring TUI-only capabilities on RPC hosts.
+    pub fn request_confirmation(
+        ui: Object,
+        title: String,
+        body: String,
+        options: Object,
+    ) -> Result<PromiseRaw<'static, bool>> {
+        let confirm: Function<FnArgs<(String, String, Object)>, PromiseRaw<bool>> =
+            ui.get_named_property("confirm")?;
+        confirm.apply(ui, FnArgs::from((title, body, options)))
+    }
+
+    /// Captures all interactive capabilities when this session supplies a UI.
+    ///
+    /// `None` means the host has no interactive UI. A partially implemented UI
+    /// is invalid and returns a typed capability error rather than silently
+    /// degrading a permission prompt.
+    pub fn from_session(session_context: &Object) -> Result<Option<Self>> {
+        if !session_context
+            .get_named_property::<bool>("hasUI")
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let ui: Object = match session_context.get_named_property("ui") {
+            Ok(ui) => ui,
+            Err(_) => return Ok(None),
+        };
+        Ok(Some(Self {
+            confirm: bind_required(&ui, "confirm")?,
+            custom: bind_required(&ui, "custom")?,
+            notify: bind_required(&ui, "notify")?,
+            editor_component: bind_required(&ui, "getEditorComponent")?,
+        }))
+    }
+
+    pub fn confirm(
+        &self,
+        env: &Env,
+        title: &str,
+        body: &str,
+        options: ConfirmOptions,
+    ) -> Result<HostConfirmation> {
+        self.confirm
+            .borrow_back(env)?
+            .call((title.to_owned(), body.to_owned(), options))
+    }
+
+    pub fn custom(&self, env: &Env, factory: CustomComponentFactory) -> Result<HostCustomPrompt> {
+        self.custom.borrow_back(env)?.call(FnArgs::from((factory,)))
+    }
+
+    /// Present a component factory created on the current JavaScript thread.
+    pub fn custom_factory<Args, Return>(
+        &self,
+        env: &Env,
+        factory: Function<'_, Args, Return>,
+    ) -> Result<HostCustomPrompt>
+    where
+        Args: napi::bindgen_prelude::JsValuesTupleIntoVec,
+        Return: napi::bindgen_prelude::FromNapiValue,
+    {
+        // Convert through the live environment; the factory is never stored in Rust.
+        let mut arguments = Object::new(env)?;
+        arguments.set_named_property("factory", factory)?;
+        self.custom(env, arguments.get_named_property("factory")?)
+    }
+
+    pub fn editor_component(&self, env: &Env) -> Result<HostEditorComponent> {
+        self.editor_component.borrow_back(env)?.call(())
+    }
+
+    pub fn notify(&self, env: &Env, message: &str, level: &str) -> Result<()> {
+        self.notify
+            .borrow_back(env)?
+            .call(FnArgs::from((message.to_owned(), level.to_owned())))?;
+        Ok(())
+    }
+}
+
+fn bind_required<Args, Return>(
+    object: &Object,
+    name: &'static str,
+) -> Result<FunctionRef<Args, Return>>
+where
+    Args: napi::bindgen_prelude::JsValuesTupleIntoVec,
+    Return: napi::bindgen_prelude::FromNapiValue,
+{
+    let function: Function<Args, Return> = object
+        .get_named_property(name)
+        .map_err(|_| napi::Error::from_reason(UiError::CapabilityUnavailable(name).to_string()))?;
+    function.bind(*object)?.create_ref()
+}

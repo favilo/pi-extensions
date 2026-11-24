@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { nodeHost, type NativeNodeHost } from "./node-host.ts";
 import {
   NATIVE_CONTRACT_VERSION,
   type PathTrustRequest,
@@ -17,9 +17,7 @@ type NativePathTrustRequest = Omit<PathTrustRequest, "trustPath"> & {
 type NativePathTrust = {
   evaluatePathTrust(
     request: NativePathTrustRequest,
-    realpath: (path: string) => string,
-    readFile: (path: string) => string,
-    isDir: (path: string) => boolean,
+    host: NativeNodeHost,
   ): PathTrustResult;
 };
 
@@ -90,18 +88,7 @@ export function adoptPathTrust(request: PathTrustRequest): AdoptedPathTrust {
       ...request,
       trustPath: request.trustPath ?? undefined,
     };
-    const result = native.evaluatePathTrust(
-      nativeRequest,
-      (path) => realpathSync(path),
-      (path) => readFileSync(path, "utf8"),
-      (path) => {
-        try {
-          return statSync(path).isDirectory();
-        } catch {
-          return false;
-        }
-      },
-    );
+    const result = native.evaluatePathTrust(nativeRequest, nodeHost);
     return isPathTrustResult(result, request)
       ? { status: "ready", result }
       : {

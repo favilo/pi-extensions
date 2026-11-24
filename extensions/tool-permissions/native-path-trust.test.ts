@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -17,8 +18,13 @@ import {
 } from "./native-contract.ts";
 import toolPermissionPolicy, { createToolPermissionBoundary } from "./index.ts";
 import { adoptPathTrust, evaluatePathTrust } from "./native-path-trust.ts";
-import { setNativePackagePathForTests } from "./native-package.ts";
 import {
+  bundledNativePackagePath,
+  requireNativePackage,
+  setNativePackagePathForTests,
+} from "./native-package.ts";
+import {
+  NATIVE_NODE_HOST,
   NATIVE_REGISTRATION_STUB,
   withCapturedProcessExit,
 } from "./native-host-test-support.ts";
@@ -110,6 +116,48 @@ test("missing write under a symlink parent matches the host canonical path", () 
 
   assert.equal(result.cwd, realpathSync(cwd));
   assert.equal(result.path, join(realpathSync(outside), "new.txt"));
+});
+
+test("WASM enforces .aiignore read through NodeHost", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "pi-path-host-aiignore-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, ".aiignore"), "notes.txt\n");
+  writeFileSync(join(cwd, "notes.txt"), "private notes");
+  const request = {
+    version: NATIVE_CONTRACT_VERSION,
+    operation: "path_trust",
+    nonce: NATIVE_PATH_TRUST_NONCE,
+    tool: "read",
+    requestedPath: "notes.txt",
+    cwd,
+    trustDecision: false,
+  };
+  const native = requireNativePackage(bundledNativePackagePath()) as {
+    evaluatePathTrust(
+      input: typeof request,
+      ...hostArgs: unknown[]
+    ): ReturnType<typeof evaluatePathTrust>;
+  };
+  // Make the legacy realpath argument callable so both ABIs reach the policy decision.
+  const host = Object.assign((path: string) => realpathSync(path), {
+    ...NATIVE_NODE_HOST,
+    fileSystem: {
+      ...NATIVE_NODE_HOST.fileSystem,
+      realpath: realpathSync,
+      readFile: readFileSync,
+      isDirectory: () => false,
+    },
+  });
+
+  const result = native.evaluatePathTrust(
+    request,
+    host,
+    () => "",
+    () => false,
+  );
+
+  assert.equal(result.decision, "deny");
+  assert.equal(result.aiignoreMatch, true);
 });
 
 test("a path matched by .aiignore is denied", () => {
@@ -384,13 +432,13 @@ test("a registered read blocks when WASM denies a path the host would allow", as
   const packageDir = mkdtempSync(join(tmpdir(), "pi-path-trust-native-"));
   const packagePath = join(packageDir, "index.cjs");
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.cwd + '/' + request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.cwd + '/' + request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: true,",
     "  aiignoreMatch: false,",
     "  decision: 'deny',",
@@ -457,13 +505,13 @@ test("a registered write uses a WASM deny instead of the no-UI ask", async () =>
   const packageDir = mkdtempSync(join(tmpdir(), "pi-path-trust-write-native-"));
   const packagePath = join(packageDir, "index.cjs");
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.cwd + '/' + request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.cwd + '/' + request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: false,",
     "  aiignoreMatch: false,",
     "  decision: 'deny',",
@@ -535,13 +583,13 @@ test("a registered write blocks when WASM denies the path for .aiignore", async 
   );
   const packagePath = join(packageDir, "index.cjs");
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.cwd + '/' + request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.cwd + '/' + request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: false,",
     "  aiignoreMatch: true,",
     "  decision: 'deny',",
@@ -614,13 +662,13 @@ test("a registered read blocks without a UI when WASM asks about a broken .aiign
   const packagePath = join(packageDir, "index.cjs");
   const diagnostic = `${cwd}/.aiignore line 1 is invalid`;
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.cwd + '/' + request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.cwd + '/' + request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: false,",
     "  aiignoreMatch: false,",
     "  decision: 'ask',",
@@ -694,13 +742,13 @@ test("a UI prompt shows a broken .aiignore diagnostic and can allow the call onc
   const packagePath = join(packageDir, "index.cjs");
   const diagnostic = `${cwd}/.aiignore line 1 is invalid`;
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.cwd + '/' + request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.cwd + '/' + request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: false,",
     "  aiignoreMatch: false,",
     "  decision: 'ask',",
@@ -807,13 +855,13 @@ test("a registered read keeps a WASM allow when TypeScript .aiignore would deny"
   );
   const packagePath = join(packageDir, "index.cjs");
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.cwd + '/' + request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.cwd + '/' + request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: false,",
     "  aiignoreMatch: false,",
     "  decision: 'allow',",
@@ -912,13 +960,13 @@ test("a registered read allows an outside path when WASM allows it", async () =>
   );
   const packagePath = join(packageDir, "index.cjs");
   writePathTrustNativePackage(packagePath, [
-    "exports.evaluatePathTrust = (request, realpath) => ({",
+    "exports.evaluatePathTrust = (request, host) => ({",
     "  version: 1,",
     "  operation: 'path_trust',",
     "  ok: true,",
     "  nonce: request.nonce,",
-    "  path: realpath(request.requestedPath),",
-    "  cwd: realpath(request.cwd),",
+    "  path: host.fileSystem.realpath(request.requestedPath),",
+    "  cwd: host.fileSystem.realpath(request.cwd),",
     "  trustEligible: true,",
     "  aiignoreMatch: false,",
     "  decision: 'allow',",

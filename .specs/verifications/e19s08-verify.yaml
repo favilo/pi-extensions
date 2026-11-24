@@ -1,0 +1,47 @@
+story_id: e19s08
+verified_at: '2026-12-03'
+verifier: verify-work
+status: accepted
+phases:
+  mechanical:
+    - command: npm test -- extensions/tool-permissions
+      exit_code: 0
+      evidence: 416 tests passed, 1 skipped, 0 failed; Rust unit and doc tests passed.
+    - command: npm run check
+      exit_code: 0
+      evidence: TypeScript typecheck, native build, Clippy, Rust tests, preflight tests, and the test guard passed.
+  terminal_verdict:
+    command: npm run check
+    exit_code: 0
+    captured_at: '2026-12-03'
+    note: Single contiguous successful verification run.
+  manual:
+    status: accepted
+    method: agent-tui against the production Pi TUI and generated native module.
+    steps:
+      - action: Start Pi with PI_YOLO_MODE=1 in an isolated temporary home.
+        observed: The TUI displayed the YOLO warning and audit.log recorded permissions/yolo_mode_activated for the isolated project.
+        passed: true
+      - action: Start a non-YOLO Pi session, open the visible bash permission prompt, then terminate the session while the prompt is active.
+        observed: The prompt was visible before shutdown and the fixture command did not create smoke-tool-ran after shutdown.
+        passed: true
+      - action: Resolve a native prompt presenter after shutdown.
+        observed: The native registration contract denied the prompt before the late allow result; the focused test passed.
+        passed: true
+  security:
+    status: reviewed
+    report: .specs/security/REVIEW-e19s08.md
+    findings: none
+  structural_gates:
+    blind_spots:
+      status: unavailable
+      note: The required Bigpowers script exists but is not executable in this environment; direct invocation returned permission denied. This is not a pass.
+    completeness_critic:
+      status: warning
+      note: No blocker; the warning says e19s08 is absent from the traceability matrix. Story traceability remains user-waived.
+  nfr:
+    status: not_applicable
+    note: The active e19 test plan scopes NFRs only to e19s02; no e19s08-specific NFR threshold was defined.
+  gaps:
+    closed: true
+    note: No functional gap found in automated or TUI verification.

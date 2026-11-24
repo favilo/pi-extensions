@@ -1,0 +1,148 @@
+//! Typed calls into the JavaScript host.
+//!
+//! ExtensionAPI methods hide property lookup and `.call`. Narrow host
+//! callbacks, such as path canonicalization, live here too.
+
+mod bridge;
+mod editor_host;
+mod node_host;
+mod on_callback;
+mod path_host;
+mod project_config;
+mod session_scope;
+mod ui_host;
+
+pub use bridge::{Bridge, CallbackPresence};
+pub use editor_host::ExternalEditor;
+pub use node_host::{NodeFileSystem, NodeHost};
+pub use on_callback::OnCallback;
+pub use path_host::{NodePathHost, PathHost};
+pub use project_config::{ProjectConfig, ProjectTrustEntry};
+pub use session_scope::{Callback, ScopedPi};
+pub use ui_host::{TextRenderer, Ui};
+
+use napi::bindgen_prelude::{
+    FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, JsValue, Object, TypeName,
+    Unknown, ValidateNapiValue,
+};
+use napi::{Env, Error, Result};
+
+type PiFunction = FunctionRef<FnArgs<(String, Unknown<'static>)>, ()>;
+
+/// Bound Pi methods, invoked only with a live environment on its JS thread.
+pub struct Pi {
+    on: PiFunction,
+    register_command: PiFunction,
+    register_entry_renderer: PiFunction,
+    exec: Option<FunctionRef<FnArgs<(String, Vec<String>)>, Unknown<'static>>>,
+}
+
+impl TypeName for Pi {
+    fn type_name() -> &'static str {
+        "Pi"
+    }
+    fn value_type() -> napi::ValueType {
+        napi::ValueType::Object
+    }
+}
+
+impl ValidateNapiValue for Pi {}
+
+impl FromNapiValue for Pi {
+    unsafe fn from_napi_value(
+        env: napi::sys::napi_env,
+        value: napi::sys::napi_value,
+    ) -> Result<Self> {
+        // SAFETY: N-API supplies the live environment and value for this synchronous invocation.
+        let object = unsafe { Object::from_napi_value(env, value)? };
+        let bound = |name: &str| -> Result<PiFunction> {
+            let method: Function<FnArgs<(String, Unknown<'static>)>, ()> = function(&object, name)?;
+            method.bind(object)?.create_ref()
+        };
+        Ok(Self {
+            on: bound("on")?,
+            register_command: bound("registerCommand")?,
+            register_entry_renderer: bound("registerEntryRenderer")?,
+            exec: object
+                .get_named_property::<Function<FnArgs<(String, Vec<String>)>, Unknown<'static>>>(
+                    "exec",
+                )
+                .ok()
+                .map(|method| method.bind(object).and_then(|bound| bound.create_ref()))
+                .transpose()?,
+        })
+    }
+}
+
+impl Pi {
+    pub fn exec(&self, env: &Env, command: String, args: Vec<String>) -> Result<Unknown<'static>> {
+        let exec = self
+            .exec
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("pi.exec is unavailable"))?;
+        exec.borrow_back(env)?.call(FnArgs::from((command, args)))
+    }
+
+    pub fn on<'env, Return>(
+        &self,
+        env: &'env Env,
+        event: OnCallback,
+        handler: Function<'env, (), Return>,
+    ) -> Result<()>
+    where
+        Return: FromNapiValue,
+    {
+        self.on.borrow_back(env)?.call(FnArgs::from((
+            event.as_str().to_owned(),
+            handler.to_unknown(),
+        )))?;
+        Ok(())
+    }
+
+    pub fn register_command<'env, Args, Return>(
+        &self,
+        env: &'env Env,
+        name: &str,
+        description: &str,
+        handler: Function<'env, Args, Return>,
+    ) -> Result<()>
+    where
+        Args: napi::bindgen_prelude::JsValuesTupleIntoVec,
+        Return: napi::bindgen_prelude::FromNapiValue + napi::bindgen_prelude::ToNapiValue,
+    {
+        let mut options = Object::new(env)?;
+        options.set_named_property("description", description)?;
+        options.set_named_property("handler", handler)?;
+        self.register_command
+            .borrow_back(env)?
+            .call(FnArgs::from((name.to_owned(), options.to_unknown())))?;
+        Ok(())
+    }
+
+    pub fn register_entry_renderer<'env, Return: FromNapiValue>(
+        &self,
+        env: &'env Env,
+        name: &str,
+        renderer: Function<'env, (), Return>,
+    ) -> Result<()> {
+        self.register_entry_renderer
+            .borrow_back(env)?
+            .call(FnArgs::from((name.to_owned(), renderer.to_unknown())))?;
+        Ok(())
+    }
+}
+
+fn function<'env, Args, Return>(
+    object: &Object<'env>,
+    name: &str,
+) -> Result<Function<'env, Args, Return>>
+where
+    Args: napi::bindgen_prelude::JsValuesTupleIntoVec,
+    Return: FromNapiValue,
+{
+    object.get_named_property(name).map_err(|error| {
+        Error::from_reason(format!(
+            "value is not a Pi extension object: pi.{name} is unavailable: {error}"
+        ))
+    })
+}

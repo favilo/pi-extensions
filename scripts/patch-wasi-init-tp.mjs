@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
-const path = new URL("../extensions/tool-permissions/native/generated/index.wasi.cjs", import.meta.url);
+const path = new URL("../native/generated/index.wasi.cjs", import.meta.url);
 const marker = "__wasi_init_tp()";
 const needle = "memory: __sharedMemory,";
 const replacement = `${needle}\n        // Rust's wasm32-wasip1-threads target imports this symbol. Node's WASI preview1 does not provide it.\n        __wasi_init_tp() {},`;

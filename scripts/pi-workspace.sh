@@ -101,12 +101,19 @@ for ((i = 0; i < package_count; i++)); do
     if [[ "$replaced" -eq 1 ]]; then
       continue
     fi
-    if [[ "$kind" == "string" ]]; then
-      entry=$(jq -nc --arg source "$workspace" '$source')
-    else
-      entry=$(jq -c --arg source "$workspace" '.source = $source' <<<"$entry")
-    fi
+    source_path=$workspace
     replaced=1
+  else
+    case "$raw" in
+      /* | '~' | '~/'*) source_path=$raw ;;
+      # Pi resolves relative package paths against PI_CODING_AGENT_DIR.
+      *) source_path=$resolved ;;
+    esac
+  fi
+  if [[ "$kind" == "string" ]]; then
+    entry=$(jq -nc --arg source "$source_path" '$source')
+  else
+    entry=$(jq -c --arg source "$source_path" '.source = $source' <<<"$entry")
   fi
   new_packages=$(jq -c --argjson entry "$entry" '. + [$entry]' <<<"$new_packages")
 done

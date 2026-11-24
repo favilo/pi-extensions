@@ -36,7 +36,7 @@ stories:
   - id: e19s05
     title: Move interactive permission surfaces into Rust
     bcps: 8
-    status: todo
+    status: passing
     delta: MODIFIED
     spec: e19s05-rust-interactive-permission-surfaces.md
     tasks: e19s05-tasks.yaml
@@ -47,6 +47,13 @@ stories:
     delta: MODIFIED
     spec: e19s08-rust-lifecycle-cleanup.md
     tasks: e19s08-tasks.yaml
+  - id: e19s09
+    title: Refactor TypeScript callbacks into minimal NodeHost capabilities
+    bcps: 5
+    status: todo
+    delta: MODIFIED
+    spec: e19s09-minimize-typescript-host-bridges.md
+    tasks: e19s09-tasks.yaml
   - id: e19s06
     title: Reduce TypeScript to the WASM loader and one-time handoff
     bcps: 5

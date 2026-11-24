@@ -57,3 +57,11 @@ bugs:
     summary: Subagent launches report selected child model unavailable with account-switcher selections
     file: .specs/bugs/BUG-2026-11-20T101309-child-model-unavailable.md
     status: open
+  - bug_id: BUG-2026-11-30T111645
+    date: '2026-11-30'
+    severity: low
+    priority: medium
+    scope: workspace-launcher
+    summary: Workspace Pi cannot resolve relative package sources from the temporary agent directory
+    file: .specs/bugs/BUG-2026-11-30T111645-workspace-package-paths.md
+    status: fixed

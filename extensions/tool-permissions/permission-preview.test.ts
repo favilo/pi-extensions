@@ -50,6 +50,7 @@ test("renders a permission preview as a non-context history entry while keeping 
       },
     ) => PromptComponent | undefined
   >();
+  let initialPreview = "";
   let component: PromptComponent | undefined;
   let notifyPromptOpened!: () => void;
   const promptOpened = new Promise<void>((resolve) => {
@@ -77,6 +78,18 @@ test("renders a permission preview as a non-context history entry while keeping 
       },
       appendEntry(customType: string, data: unknown) {
         entries.push({ customType, data });
+        const renderer = renderers.get(customType);
+        initialPreview =
+          renderer?.(
+            { data },
+            { expanded: false },
+            {
+              fg: (_color, text) => text,
+              bold: (text) => text,
+            },
+          )
+            ?.render(100)
+            .join("\n") ?? "";
       },
       on(event: string, handler: ToolCallHandler | ToolResultHandler) {
         if (event === "tool_call" || event === "tool_result")
@@ -150,14 +163,19 @@ test("renders a permission preview as a non-context history entry while keeping 
       bold: (text: string) => text,
     };
     const bodyLines = entryData.body.split("\n").length;
+    const renderData = { ...entryData };
     const previewComponent = renderer(
-      { data: entries[0]!.data },
+      { data: renderData },
       { expanded: false },
       fakeTheme,
     )!;
 
     // While the prompt waits, the review render shows the content without repeating prompt chrome.
     const reviewText = previewComponent.render(100).join("\n");
+    const originalBody = renderData.body;
+    renderData.body = "changed after component creation";
+    const retainedReview = previewComponent.render(100).join("\n");
+    renderData.body = originalBody;
     assert.match(reviewText, /line-80/);
     assert.doesNotMatch(
       reviewText,
@@ -175,6 +193,16 @@ test("renders a permission preview as a non-context history entry while keeping 
 
     component.handleInput("\x04");
     await pending;
+    assert.equal(
+      retainedReview,
+      reviewText,
+      "an existing component retains the content it began reviewing",
+    );
+    assert.match(
+      initialPreview,
+      /line-80/,
+      "the preview is visible on its first synchronous render",
+    );
 
     // After the decision, the preview entry collapses to 0 lines so only native tool execution widget remains.
     const renderedAfterDecision = previewComponent.render(100);

@@ -6,8 +6,6 @@ import {
   isToolCallEventType,
   renderDiff,
   type ExtensionAPI,
-  type ExtensionCommandContext,
-  type ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
@@ -15,70 +13,57 @@ import {
   Text,
   visibleWidth,
   wrapTextWithAnsi,
-  type Component,
-  type Focusable,
 } from "@earendil-works/pi-tui";
 import ignore from "ignore";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  appendFileSync,
   chmodSync,
   closeSync,
   constants as fsConstants,
   existsSync,
   fchmodSync,
   fstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
-  unlinkSync,
+  rmSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createAuditLogger } from "./audit.ts";
+import { nodeHost } from "./node-host.ts";
+import { piProjectConfig } from "./pi-project-config.ts";
 import { preflightEdit, type EditPair } from "./edit-preflight.ts";
 import {
   attachChildRuntimeSelection,
   resolveChildRuntimeSelection,
 } from "../subagent/account-runtime.ts";
-import {
-  parsePermissionRuleJson,
-  permissionKeyForTool,
-  saveAllowedRule,
-  type PermissionRule,
-} from "./config.ts";
+import { parsePermissionRuleJson, type PermissionRule } from "./config.ts";
 import {
   createPersistedTrustResolver,
-  resolveCurrentProjectPolicyPath,
   resolveScopedPermissionDecision,
   type ScopedPermissionDecision,
   type TrustResolver,
 } from "./scope.ts";
-import {
-  evaluateBashSubcommands,
-  saveSubcommandAllowRules,
-} from "./bash-subcommands.ts";
+import { evaluateBashSubcommands } from "./bash-subcommands.ts";
 import { isYoloModeEnabled } from "./yolo-mode.ts";
-import { loadNativePackageProbe } from "./native-loader.ts";
 import {
   NATIVE_CONTRACT_VERSION,
   NATIVE_PATH_TRUST_NONCE,
 } from "./native-contract.ts";
 import { adoptPathTrust } from "./native-path-trust.ts";
-import { resolveNativePackagePath } from "./native-package.ts";
+import {
+  requireNativePackage,
+  resolveNativePackagePath,
+} from "./native-package.ts";
 import {
   NATIVE_AUDIT_WRITE_NONCE,
   recordPermissionAudit,
 } from "./native-audit-write.ts";
-import {
-  NATIVE_RULE_SAVE_NONCE,
-  savePermissionRule,
-} from "./native-rule-save.ts";
 import {
   hasNativeRegistration,
   registerNativeToolPermissionsCallbacks,
@@ -94,9 +79,15 @@ import { SteeringEditor } from "./steering-editor.ts";
 import {
   NATIVE_PROMPT_QUEUE_NONCE,
   PromptQueueDecision,
+  confirmWithNative,
+  createPromptInteraction,
   isNativePromptQueueLoaded,
   presentBoundPrompt,
+  type PromptInputAction,
+  type PromptInteraction,
   type PromptQueueResult,
+  type RuleSaveIntent,
+  type SteeringEditorMode,
 } from "./native-prompt-queue.ts";
 import {
   closePermissionPromptQueue,
@@ -113,6 +104,10 @@ export type PermissionContext = {
   // Temporary host capability until prompt ownership moves to Rust.
   recordNativeSteering?: (toolCallId: string, steering: string) => boolean;
   discardNativeSteering?: (toolCallId: string) => boolean;
+  trackNativePreview?: (
+    toolCallId: string,
+    review: PromptInteraction,
+  ) => number | null;
   hasUI: boolean;
   mode: string;
   ui: {
@@ -204,7 +199,8 @@ type PermissionPreview = {
   title: string;
   body: string;
   stickyHeader?: string;
-  toolCallId?: string;
+  toolCallId: string;
+  reviewId: number;
 };
 
 type PermissionPreviewPublisher = {
@@ -217,7 +213,7 @@ type AllowPatternOption = {
   subject: string;
 };
 
-type PermissionResult =
+export type PermissionResult =
   | { allowed: true; decision: "allow_once"; steering?: string }
   | {
       allowed: true;
@@ -231,6 +227,8 @@ type PermissionResult =
 function getUserPermissionsPath(): string {
   return join(getAgentDir(), "permissions.toml");
 }
+const UNTRUSTED_PROJECT_SAVE =
+  "Project permissions cannot be saved because this directory is not trusted.";
 const auditLogger = createAuditLogger();
 let permissionAuditHomeForTests: string | undefined;
 let permissionAuditNowForTests: (() => Date) | undefined;
@@ -263,107 +261,8 @@ function auditDestination() {
   });
 }
 
-/** Steering text captured at allow+steer decision time, keyed by toolCallId, annotated onto the invocation-bound tool result. */
-const pendingSteering = new Map<string, string>();
-const SESSION_PROMPT_ABORTS = Symbol.for(
-  "pi-extensions.tool-permissions.session-prompt-aborts",
-);
-
-type SessionPromptAbortState = {
-  sessions: Map<string, Set<AbortController>>;
-  cancelled: Set<AbortSignal>;
-};
-
-function sessionPromptAbortState(): SessionPromptAbortState {
-  const processGlobal = globalThis as { [key: symbol]: unknown };
-  const current = processGlobal[SESSION_PROMPT_ABORTS] as
-    SessionPromptAbortState | undefined;
-  if (current) return current;
-  const state: SessionPromptAbortState = {
-    sessions: new Map(),
-    cancelled: new Set(),
-  };
-  processGlobal[SESSION_PROMPT_ABORTS] = state;
-  return state;
-}
-
 function promptWasCancelled(signal: AbortSignal): boolean {
-  return signal.aborted || sessionPromptAbortState().cancelled.has(signal);
-}
-
-function trackSessionPromptAbort(
-  sessionId: string,
-  controller: AbortController,
-): () => void {
-  const state = sessionPromptAbortState();
-  const group = state.sessions.get(sessionId) ?? new Set<AbortController>();
-  group.add(controller);
-  state.sessions.set(sessionId, group);
-  return () => {
-    group.delete(controller);
-    state.cancelled.delete(controller.signal);
-    if (group.size === 0) state.sessions.delete(sessionId);
-    if (state.sessions.size === 0 && state.cancelled.size === 0) {
-      delete (globalThis as { [key: symbol]: unknown })[SESSION_PROMPT_ABORTS];
-    }
-  };
-}
-
-function abortSessionPromptPresentations(sessionId: string): void {
-  const state = sessionPromptAbortState();
-  const group = state.sessions.get(sessionId);
-  if (!group) return;
-  const controllers = [...group];
-  for (const controller of controllers) state.cancelled.add(controller.signal);
-  for (const controller of controllers) controller.abort();
-}
-/** Previews published during a prompt; re-appended after the tool result for bottom-of-transcript visibility. */
-const promptedPreviews = new Map<string, PermissionPreview>();
-/** Tool calls whose permission prompt is still waiting; their preview entries ignore the collapsed state. */
-const pendingPreviewReviews = new Set<string>();
-/** Explicit Ctrl+O expansion toggles made while a review prompt is open. Cleared when the prompt settles. */
-const previewReviewOverrides = new Map<string, boolean>();
-
-type PermissionEditorTarget =
-  { scope: "user" | "local"; path: string } | { error: string };
-
-export function resolvePermissionEditorTarget(
-  args: string | undefined,
-  cwd: string,
-  options: {
-    userPermissionsPath?: string;
-    trustResolver?: Parameters<
-      typeof resolveScopedPermissionDecision
-    >[0]["trustResolver"];
-  } = {},
-): PermissionEditorTarget {
-  const tokens = args?.trim() ? args.trim().split(/\s+/) : [];
-  if (
-    tokens.length > 1 ||
-    (tokens[0] && tokens[0] !== "user" && tokens[0] !== "local")
-  ) {
-    return { error: "Usage: /permissions [user|local]" };
-  }
-
-  if (!tokens[0] || tokens[0] === "user") {
-    return {
-      scope: "user",
-      path: options.userPermissionsPath ?? getUserPermissionsPath(),
-    };
-  }
-
-  const path = resolveCurrentProjectPolicyPath({
-    cwd,
-    configDirName: CONFIG_DIR_NAME,
-    trustResolver:
-      options.trustResolver ?? createPersistedTrustResolver(getAgentDir()),
-  });
-  return path
-    ? { scope: "local", path }
-    : {
-        error:
-          "Local permissions cannot be edited because this directory is not trusted.",
-      };
+  return signal.aborted;
 }
 
 function ruleFromEditedBuffer(buffer: string): PermissionRule | undefined {
@@ -468,34 +367,6 @@ export function recordToolAudit(entry: Omit<AuditEntry, "time">): void {
   audit(entry);
 }
 
-/** Save one approved rule through WASM when the package is loaded. */
-export function saveToolPermissionRule(input: {
-  destination: string;
-  scope: "user" | "project";
-  tool: string;
-  rule: PermissionRule;
-}): boolean {
-  const tool = permissionKeyForTool(input.tool);
-  if (!resolveNativePackagePath()) {
-    try {
-      saveAllowedRule(input.destination, tool, input.rule);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const result = savePermissionRule({
-    version: NATIVE_CONTRACT_VERSION,
-    operation: "rule_save",
-    nonce: NATIVE_RULE_SAVE_NONCE,
-    destination: input.destination,
-    scope: input.scope,
-    tool,
-    rule: input.rule,
-  });
-  return result.ok && result.allowed;
-}
-
 function compact(value: unknown, max = 2000): string {
   const text =
     typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -586,11 +457,24 @@ function safeDebugDetails(value: unknown): Record<string, unknown> {
 
 let subagentDebugDirectory: string | undefined;
 
+function createPrivateTempDir(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  if (process.platform !== "win32") chmodSync(directory, 0o700);
+  return directory;
+}
+
 function subagentDebugPath(): string {
-  if (!subagentDebugDirectory || !existsSync(subagentDebugDirectory)) {
-    subagentDebugDirectory = mkdtempSync(join(tmpdir(), "pi-subagent-debug-"));
-    if (process.platform !== "win32") chmodSync(subagentDebugDirectory, 0o700);
+  const packagePath = resolveNativePackagePath();
+  if (packagePath) {
+    const native = requireNativePackage(packagePath) as {
+      subagentDebugLogPath?(): string | undefined;
+    };
+    const announcedPath = native.subagentDebugLogPath?.();
+    if (announcedPath && existsSync(dirname(announcedPath)))
+      return announcedPath;
   }
+  if (!subagentDebugDirectory || !existsSync(subagentDebugDirectory))
+    subagentDebugDirectory = createPrivateTempDir("pi-subagent-debug-");
   return join(subagentDebugDirectory, "events.jsonl");
 }
 
@@ -829,7 +713,7 @@ function getExternalEditorCommand(): string {
   );
 }
 
-type TuiController = {
+export type TuiController = {
   requestRender(force?: boolean): void;
   stop(): void;
   start(): void;
@@ -866,7 +750,6 @@ async function editPatternInExternalEditor(
   tui: TuiController,
   option: AllowPatternOption,
 ): Promise<PermissionRule | undefined> {
-  const tmpFile = join(tmpdir(), `pi-allow-pattern-${Date.now()}.txt`);
   const buffer = [
     "# Edit the JSON rule below, save, and exit.",
     "# Fields use dot paths; values are JavaScript RegExp pattern strings.",
@@ -877,6 +760,8 @@ async function editPatternInExternalEditor(
     JSON.stringify(option.suggestedRule),
     "",
   ].join("\n");
+  const directory = mkdtempSync(join(tmpdir(), "pi-allow-pattern-"));
+  const tmpFile = join(directory, "rule.txt");
 
   try {
     writeFileSync(tmpFile, buffer, "utf8");
@@ -884,63 +769,11 @@ async function editPatternInExternalEditor(
     return ruleFromEditedBuffer(readFileSync(tmpFile, "utf8"));
   } finally {
     try {
-      unlinkSync(tmpFile);
+      rmSync(directory, { recursive: true, force: true });
     } catch {
       // Ignore cleanup errors.
     }
   }
-}
-
-async function editPermissionsInExternalEditor(
-  ctx: PermissionContext,
-  target: { scope: "user" | "local"; path: string },
-): Promise<void> {
-  if (ctx.mode !== "tui" || !ctx.ui.custom) {
-    throw new Error(
-      "The permissions editor is only available in interactive TUI mode.",
-    );
-  }
-
-  try {
-    mkdirSync(dirname(target.path), { recursive: true });
-    appendFileSync(target.path, "", "utf8");
-  } catch (error) {
-    throw new Error(
-      `Could not prepare ${target.scope} permission policy at ${target.path}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-
-  await ctx.ui.custom<void>((tui, theme: any, _keybindings, done) => {
-    void launchExternalEditor(tui, target.path)
-      .then((succeeded) => {
-        if (!succeeded)
-          ctx.ui.notify?.(
-            `Editor exited without saving ${target.path}.`,
-            "error",
-          );
-        done(undefined);
-      })
-      .catch((error) => {
-        ctx.ui.notify?.(
-          error instanceof Error ? error.message : String(error),
-          "error",
-        );
-        done(undefined);
-      });
-
-    return {
-      render(width: number): string[] {
-        return wrapTextWithAnsi(
-          theme.fg(
-            "muted",
-            `Editing ${target.scope} permissions at ${target.path}…`,
-          ),
-          width,
-        );
-      },
-      invalidate(): void {},
-    };
-  });
 }
 
 async function presentScrollablePermission(
@@ -956,7 +789,9 @@ async function presentScrollablePermission(
 ): Promise<PermissionResult> {
   if (ctx.mode !== "tui" || !ctx.ui.custom) {
     const bodyWithHeader = stickyHeader ? `${stickyHeader}\n\n${body}` : body;
-    const confirmation = ctx.ui.confirm(title, bodyWithHeader, { signal });
+    const confirmation =
+      confirmWithNative(ctx.ui, title, bodyWithHeader, signal) ??
+      ctx.ui.confirm(title, bodyWithHeader, { signal });
     let onAbort: (() => void) | undefined;
     try {
       const cancelled = new Promise<PermissionResult>((resolve) => {
@@ -966,7 +801,7 @@ async function presentScrollablePermission(
       });
       return await Promise.race([
         confirmation.then((allowed): PermissionResult =>
-          allowed
+          allowed === true
             ? { allowed: true, decision: "allow_once" }
             : { allowed: false, decision: "deny" },
         ),
@@ -990,53 +825,43 @@ async function presentScrollablePermission(
       steering: steeringReason,
     };
   }
-  const publishedPreview =
-    typeof pi.appendEntry === "function" && Boolean(toolCallId);
-  if (publishedPreview && toolCallId) {
-    const preview: PermissionPreview = {
-      title,
-      body: previewText ?? body,
-      ...(stickyHeader ? { stickyHeader } : {}),
-      toolCallId,
-    };
-    pi.appendEntry?.<PermissionPreview>("permission-preview", preview);
-    promptedPreviews.set(toolCallId, preview);
-    pendingPreviewReviews.add(toolCallId);
-  }
-
-  let steeringMode = false;
-  let steeringText = "";
-  const projectPath = allowPattern
-    ? resolveCurrentProjectPolicyPath({
+  const savePattern = (
+    intent: Exclude<RuleSaveIntent, "subcommands">,
+    scope: "project" | "user",
+    editedRule?: PermissionRule,
+  ): boolean => {
+    if (!allowPattern || signal.aborted) return false;
+    const { outcome, destination } = interaction.persistRule(
+      intent,
+      {
         cwd: ctx.cwd,
-        configDirName: CONFIG_DIR_NAME,
-        trustResolver: createPersistedTrustResolver(getAgentDir()),
-      })
-    : undefined;
-  const savePattern = (scope: "project" | "user"): boolean => {
-    if (!allowPattern) return false;
-    const target = scope === "project" ? projectPath : getUserPermissionsPath();
-    if (!target) {
-      ctx.ui.notify?.(
-        "Project permissions cannot be saved because this directory is not trusted.",
-        "warning",
-      );
+        scope,
+        tool: allowPattern.toolName,
+        ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
+      },
+      nodeHost,
+      piProjectConfig,
+    );
+    if (outcome === "untrusted") {
+      ctx.ui.notify?.(UNTRUSTED_PROJECT_SAVE, "warning");
       return false;
     }
-    const saved = saveToolPermissionRule({
-      destination: target,
-      scope,
-      tool: allowPattern.toolName,
-      rule: allowPattern.suggestedRule,
-    });
-    if (!saved) {
+    if (outcome === "failed") {
       ctx.ui.notify?.(
-        `Could not save ${scope} permission pattern to ${target}.`,
+        destination
+          ? `Could not save ${scope} permission pattern to ${destination}.`
+          : `Could not save ${scope} permission pattern.`,
         "error",
       );
       return false;
     }
-    ctx.ui.notify?.(`Saved ${scope} permission pattern to ${target}.`, "info");
+    if (outcome !== "allow_current" || signal.aborted) return false;
+    if (intent !== "edited") {
+      ctx.ui.notify?.(
+        `Saved ${scope} permission pattern to ${destination}.`,
+        "info",
+      );
+    }
     return true;
   };
 
@@ -1047,375 +872,292 @@ async function presentScrollablePermission(
         )
       : [];
 
-  return ctx.ui.custom<PermissionResult>(
-    (tui, theme: any, keybindings: any, finish) => {
-      let settled = false;
-      let subcommandMode = false;
-      const selectedSubcommands = new Set<number>(
-        subcommandsToSave.map((_, i) => i),
-      );
-      const customFactory = (ctx.ui as any)?.getEditorComponent?.();
-      const isVim =
-        process.env.PI_VIM_MODE === "1" ||
-        Boolean(keybindings?.vimMode) ||
-        (ctx as any).settings?.editorMode === "vim" ||
-        Boolean(process.env.EDITOR?.includes("vim")) ||
-        Boolean(process.env.VISUAL?.includes("vim"));
-      const steeringEditor = new SteeringEditor({
-        tui: tui as any,
-        theme: theme?.editorTheme,
-        keybindings,
-        customEditorFactory: customFactory,
-        vimMode: isVim,
-      });
-      const onAbort = (): void => done({ allowed: false, decision: "cancel" });
-      const done = (value: PermissionResult): void => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener("abort", onAbort);
-        if (toolCallId) {
-          pendingPreviewReviews.delete(toolCallId);
-          previewReviewOverrides.delete(toolCallId);
-        }
-        finish(value);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      if (signal.aborted) queueMicrotask(onAbort);
+  const interaction = createPromptInteraction(subcommandsToSave.length);
+  const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
+  const reviewId =
+    toolCallId && typeof pi.appendEntry === "function"
+      ? ctx.trackNativePreview
+        ? ctx.trackNativePreview(toolCallId, interaction)
+        : sessionId
+          ? interaction.trackPreviewInSession(sessionId, toolCallId)
+          : null
+      : null;
+  const publishedPreview = typeof reviewId === "number";
+  let detachAbortListener: (() => void) | undefined;
+  const present = () =>
+    interaction.presentCustom(
+      ctx.ui,
+      (tui, theme: any, keybindings: any, finish) => {
+        const customFactory = (ctx.ui as any)?.getEditorComponent?.();
+        const isVim =
+          process.env.PI_VIM_MODE === "1" ||
+          Boolean(keybindings?.vimMode) ||
+          (ctx as any).settings?.editorMode === "vim" ||
+          Boolean(process.env.EDITOR?.includes("vim")) ||
+          Boolean(process.env.VISUAL?.includes("vim"));
+        const steeringEditor = new SteeringEditor({
+          tui: tui as any,
+          theme: theme?.editorTheme,
+          keybindings,
+          customEditorFactory: customFactory,
+          vimMode: isVim,
+        });
+        const onAbort = (): void =>
+          done({ allowed: false, decision: "cancel" });
+        const done = (value: PermissionResult): void => {
+          if (!interaction.takeSettlement()) return;
+          detachAbortListener?.();
+          finish(value);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        detachAbortListener = () =>
+          signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) queueMicrotask(onAbort);
 
-      const finishWithSteering = (
-        result: PermissionResult,
-        steering: string,
-      ): void => {
-        // Denials carry the steering text inside the invocation-bound block
-        // reason (see deniedResult). Allows annotate the invocation-bound tool
-        // result (see the tool_result handler) — no floating steer messages.
-        if (result.allowed && toolCallId) {
-          if (ctx.recordNativeSteering) {
-            if (!ctx.recordNativeSteering(toolCallId, steering)) {
+        const finishWithSteering = (
+          result: PermissionResult,
+          steering: string,
+        ): void => {
+          // Denials carry the steering text inside the invocation-bound block
+          // reason (see deniedResult). Allows annotate the invocation-bound tool
+          // result (see the tool_result handler) — no floating steer messages.
+          if (result.allowed && toolCallId) {
+            if (
+              ctx.recordNativeSteering &&
+              !ctx.recordNativeSteering(toolCallId, steering)
+            ) {
               done({ allowed: false, decision: "cancel" });
               return;
             }
-          } else {
-            pendingSteering.set(toolCallId, steering);
           }
-        }
-        done({ ...result, steering });
-      };
+          done({ ...result, steering });
+        };
 
-      const component: Component & Focusable = {
-        focused: false,
-        render(width: number): string[] {
-          const continuationPrefix = theme.fg("muted", "… ");
-          const contentWidth = Math.max(1, width - 2);
+        const editorMode = (): SteeringEditorMode =>
+          !isVim
+            ? "plain"
+            : steeringEditor.getMode() === "insert"
+              ? "vim_insert"
+              : "vim_normal";
 
-          const wrappedBody = publishedPreview
-            ? []
-            : rawLines.flatMap((line) =>
-                wrapWithContinuation(line, contentWidth, continuationPrefix),
+        const render = interaction.createRenderer(
+          {
+            title,
+            stickyHeader,
+            canSave: Boolean(allowPattern),
+            publishedPreview,
+            subcommands: subcommandsToSave,
+          },
+          {
+            styled: (style, text, width) =>
+              wrapWithContinuation(
+                style === "heading"
+                  ? theme.fg("accent", theme.bold(text))
+                  : theme.fg(style, text),
+                width,
+                theme.fg("muted", "… "),
+              ),
+            body: (width) => {
+              const continuationPrefix = theme.fg("muted", "… ");
+              return rawLines.flatMap((line) =>
+                wrapWithContinuation(line, width, continuationPrefix),
               );
-          const subcommandHint =
-            subcommandsToSave.length > 0 ? " • Ctrl+S subcommands" : "";
-          const allowHint = allowPattern
-            ? ` • Ctrl+A allow+save project • Ctrl+Shift+A allow+save user • Ctrl+E edit pattern${subcommandHint}`
-            : "";
-          const steeringAllowHint = allowPattern
-            ? " • Ctrl+A project-save+steer • Ctrl+Shift+A user-save+steer"
-            : "";
-          const navigationHint = steeringMode
-            ? isVim
-              ? steeringEditor.getMode() === "insert"
-                ? `Esc normal mode • Ctrl+D deny+steer`
-                : `Tab exit steering • i/A insert mode • hjkl navigate • Ctrl+D deny+steer`
-              : `Esc exit steering • Ctrl+D deny+steer`
-            : `Tab steering • Ctrl+D deny`;
-          const approvalHint = steeringMode
-            ? `Ctrl+Y allow once+steer${steeringAllowHint}`
-            : `Ctrl+Y allow once${allowHint}`;
-          const wrap = (text: string): string[] =>
-            wrapWithContinuation(text, width, continuationPrefix);
+            },
+            editor: (width) => steeringEditor.render(width),
+            editorMode,
+            hasMessage: () => Boolean(steeringEditor.getValue().trim()),
+          },
+        );
 
-          const steeringBoxLines = steeringEditor.render(contentWidth);
+        const saveReviewedRule = (
+          intent: Exclude<RuleSaveIntent, "subcommands">,
+          scope: "user" | "project",
+          rule = allowPattern?.suggestedRule,
+          steering?: string,
+        ): void => {
+          if (!rule || !savePattern(intent, scope, rule)) return;
+          const result = {
+            allowed: true,
+            decision: "allow_pattern",
+            pattern: JSON.stringify(rule),
+            scope,
+          } as const;
+          if (steering) finishWithSteering(result, steering);
+          else done(result);
+        };
 
-          if (subcommandMode) {
-            return [
-              ...wrap(
-                theme.fg("accent", theme.bold("Subcommand Rule Saving Mode:")),
-              ),
-              ...subcommandsToSave.flatMap((sub, i) =>
-                wrap(
-                  theme.fg(
-                    selectedSubcommands.has(i) ? "success" : "dim",
-                    `  ${selectedSubcommands.has(i) ? "[x]" : "[ ]"} ${i + 1}. ${sub}`,
-                  ),
-                ),
-              ),
-              "",
-              ...wrap(
-                theme.fg(
-                  "dim",
-                  `1-${subcommandsToSave.length} toggle • a select all • Ctrl+A save project • Ctrl+Shift+A save user • Esc exit`,
-                ),
-              ),
-            ];
-          }
-
-          return [
-            ...wrap(theme.fg("accent", theme.bold(title))),
-            ...(stickyHeader ? wrap(theme.fg("muted", stickyHeader)) : []),
-            ...(allowPattern
-              ? wrap(theme.fg("muted", "Rule: save the reviewed exact match."))
-              : []),
-            "",
-            ...(publishedPreview
-              ? wrap(
-                  theme.fg(
-                    "muted",
-                    "Review permission preview above in terminal scrollback.",
-                  ),
-                )
-              : wrappedBody),
-            "",
-            ...(steeringMode
-              ? [
-                  ...steeringBoxLines,
-                  ...wrap(
-                    theme.fg(
-                      "dim",
-                      steeringEditor.getValue().trim()
-                        ? "choose allow or deny"
-                        : isVim
-                          ? "type a message"
-                          : "type a message; Esc returns",
-                    ),
-                  ),
-                ]
-              : []),
-            ...wrap(theme.fg("dim", navigationHint)),
-            ...wrap(theme.fg("dim", approvalHint)),
-          ];
-        },
-        handleInput(data: string): void {
-          // While the review is pending, honor the app-level expand toggle for the preview entry.
-          const expandKey =
-            typeof keybindings?.matches === "function"
-              ? Boolean(keybindings.matches(data, "app.tools.expand"))
-              : matchesKey(data, "ctrl+o");
-          if (
-            expandKey &&
-            toolCallId &&
-            pendingPreviewReviews.has(toolCallId)
-          ) {
-            const current = previewReviewOverrides.get(toolCallId) ?? true;
-            previewReviewOverrides.set(toolCallId, !current);
+        const saveSubcommands = (scope: "user" | "project"): void => {
+          if (signal.aborted) return;
+          const { outcome, destination, count } = interaction.persistRule(
+            "subcommands",
+            {
+              cwd: ctx.cwd,
+              scope,
+              tool: "bash",
+              subcommands: subcommandsToSave,
+            },
+            nodeHost,
+            piProjectConfig,
+          );
+          if (outcome === "saved_for_future") {
+            ctx.ui.notify?.(
+              `Saved ${scope} permission rules for ${count} subcommand(s).`,
+              "info",
+            );
             tui.requestRender();
+          } else if (outcome === "no_selection") {
+            ctx.ui.notify?.("No subcommands selected.", "warning");
+          } else if (outcome === "untrusted") {
+            ctx.ui.notify?.(UNTRUSTED_PROJECT_SAVE, "warning");
+          } else if (outcome === "failed") {
+            ctx.ui.notify?.(
+              destination
+                ? `Could not save subcommand rules to ${destination}.`
+                : "Could not save subcommand rules.",
+              "error",
+            );
+          }
+        };
+
+        const editRule = (): void => {
+          if (!allowPattern) {
+            interaction.endRuleEdit();
             return;
           }
-          steeringEditor.focused = component.focused;
-          const steeringMessage = steeringEditor.getValue().trim();
-
-          if (steeringMode) {
-            if (matchesKey(data, "ctrl+y")) {
-              if (!steeringMessage) return;
-              finishWithSteering(
-                { allowed: true, decision: "allow_once" },
-                steeringMessage,
-              );
-              return;
-            }
-            if (allowPattern && matchesKey(data, "ctrl+shift+a")) {
-              if (!steeringMessage || !savePattern("user")) return;
-              finishWithSteering(
-                {
-                  allowed: true,
-                  decision: "allow_pattern",
-                  pattern: JSON.stringify(allowPattern.suggestedRule),
-                  scope: "user",
-                },
-                steeringMessage,
-              );
-              return;
-            }
-            if (allowPattern && matchesKey(data, "ctrl+a")) {
-              if (!steeringMessage || !savePattern("project")) return;
-              finishWithSteering(
-                {
-                  allowed: true,
-                  decision: "allow_pattern",
-                  pattern: JSON.stringify(allowPattern.suggestedRule),
-                  scope: "project",
-                },
-                steeringMessage,
-              );
-              return;
-            }
-            if (matchesKey(data, "ctrl+d")) {
-              if (steeringMessage)
-                finishWithSteering(
-                  { allowed: false, decision: "deny" },
-                  steeringMessage,
-                );
-              else done({ allowed: false, decision: "deny" });
-              return;
-            }
-            if (
-              isVim &&
-              steeringEditor.getMode() !== "insert" &&
-              matchesKey(data, "tab")
-            ) {
-              steeringMode = false;
-              tui.requestRender();
-              return;
-            }
-            if (matchesKey(data, "escape")) {
-              if (isVim) {
-                if (steeringEditor.getMode() === "insert")
-                  steeringEditor.handleInput(data);
-              } else {
-                steeringMode = false;
+          void editPatternInExternalEditor(tui, allowPattern)
+            .then((rule) => {
+              if (rule && interaction.isOpen() && !signal.aborted) {
+                saveReviewedRule("edited", "user", rule);
               }
-              tui.requestRender();
-              return;
-            }
-            steeringEditor.handleInput(data);
-            tui.requestRender();
-            return;
-          }
-
-          if (subcommandMode) {
-            if (matchesKey(data, "escape")) {
-              subcommandMode = false;
-              tui.requestRender();
-              return;
-            }
-            if (data === "a" || data === "A") {
-              subcommandsToSave.forEach((_, i) => selectedSubcommands.add(i));
-              tui.requestRender();
-              return;
-            }
-            const digit = parseInt(data, 10);
-            if (
-              !isNaN(digit) &&
-              digit >= 1 &&
-              digit <= subcommandsToSave.length
-            ) {
-              const idx = digit - 1;
-              if (selectedSubcommands.has(idx)) selectedSubcommands.delete(idx);
-              else selectedSubcommands.add(idx);
-              tui.requestRender();
-              return;
-            }
-            if (
-              matchesKey(data, "ctrl+a") ||
-              matchesKey(data, "ctrl+shift+a")
-            ) {
-              const scope: "project" | "user" = matchesKey(data, "ctrl+shift+a")
-                ? "user"
-                : "project";
-              const target =
-                scope === "project" ? projectPath : getUserPermissionsPath();
-              if (!target) {
+            })
+            .catch((error: unknown) => {
+              if (interaction.isOpen() && !signal.aborted) {
                 ctx.ui.notify?.(
-                  "Project permissions cannot be saved because this directory is not trusted.",
-                  "warning",
-                );
-                return;
-              }
-              const chosen = subcommandsToSave.filter((_, i) =>
-                selectedSubcommands.has(i),
-              );
-              if (!chosen.length) {
-                ctx.ui.notify?.("No subcommands selected.", "warning");
-                return;
-              }
-              if (saveSubcommandAllowRules(target, chosen, scope)) {
-                ctx.ui.notify?.(
-                  `Saved ${scope} permission rules for ${chosen.length} subcommand(s).`,
-                  "info",
-                );
-                subcommandMode = false;
-                tui.requestRender();
-              } else {
-                ctx.ui.notify?.(
-                  `Could not save subcommand rules to ${target}.`,
+                  error instanceof Error ? error.message : String(error),
                   "error",
                 );
               }
+            })
+            .finally(() => interaction.endRuleEdit());
+        };
+
+        const dispatch = (
+          action: PromptInputAction,
+          data: string,
+          focused: boolean,
+        ): void => {
+          switch (action) {
+            case "redraw":
+              tui.requestRender();
               return;
-            }
-            return;
-          }
-
-          if (matchesKey(data, "tab")) {
-            steeringMode = true;
-            tui.requestRender();
-            return;
-          }
-          if (matchesKey(data, "ctrl+y")) {
-            done({ allowed: true, decision: "allow_once" });
-            return;
-          }
-          if (
-            subcommandsToSave.length > 0 &&
-            (matchesKey(data, "ctrl+s") || data === "s")
-          ) {
-            subcommandMode = true;
-            tui.requestRender();
-            return;
-          }
-          if (allowPattern && matchesKey(data, "ctrl+shift+a")) {
-            if (!savePattern("user")) return;
-            done({
-              allowed: true,
-              decision: "allow_pattern",
-              pattern: JSON.stringify(allowPattern.suggestedRule),
-              scope: "user",
-            });
-            return;
-          }
-          if (allowPattern && matchesKey(data, "ctrl+a")) {
-            if (!savePattern("project")) return;
-            done({
-              allowed: true,
-              decision: "allow_pattern",
-              pattern: JSON.stringify(allowPattern.suggestedRule),
-              scope: "project",
-            });
-            return;
-          }
-          if (allowPattern && matchesKey(data, "ctrl+e")) {
-            void editPatternInExternalEditor(tui, allowPattern).then((rule) => {
-              if (rule) {
-                if (
-                  !saveToolPermissionRule({
-                    destination: getUserPermissionsPath(),
-                    scope: "user",
-                    tool: allowPattern.toolName,
-                    rule,
-                  })
-                )
-                  return;
-                done({
-                  allowed: true,
-                  decision: "allow_pattern",
-                  pattern: JSON.stringify(rule),
-                  scope: "user",
-                });
+            case "forward_to_editor":
+              steeringEditor.focused = focused;
+              steeringEditor.handleInput(data);
+              tui.requestRender();
+              return;
+            case "allow":
+              done({ allowed: true, decision: "allow_once" });
+              return;
+            case "deny":
+              done({ allowed: false, decision: "deny" });
+              return;
+            case "save_user":
+              saveReviewedRule("review", "user");
+              return;
+            case "save_project":
+              saveReviewedRule("review", "project");
+              return;
+            case "save_subcommands_user":
+              saveSubcommands("user");
+              return;
+            case "save_subcommands_project":
+              saveSubcommands("project");
+              return;
+            case "edit_rule":
+              editRule();
+              return;
+            case "steer_allow":
+            case "steer_deny":
+            case "steer_save_user":
+            case "steer_save_project": {
+              steeringEditor.focused = focused;
+              const intent =
+                action === "steer_allow"
+                  ? "allow"
+                  : action === "steer_deny"
+                    ? "deny"
+                    : action === "steer_save_user"
+                      ? "save_user"
+                      : "save_project";
+              const submission = interaction.steeringSubmission(
+                intent,
+                steeringEditor.getValue().trim(),
+              );
+              if (!submission || signal.aborted) return;
+              const { message } = submission;
+              if (submission.action === "deny") {
+                done({ allowed: false, decision: "deny", steering: message });
+              } else if (message && submission.action === "allow") {
+                finishWithSteering(
+                  { allowed: true, decision: "allow_once" },
+                  message,
+                );
+              } else if (message) {
+                saveReviewedRule(
+                  "steering",
+                  submission.action === "save_user" ? "user" : "project",
+                  undefined,
+                  message,
+                );
               }
-            });
-            return;
+            }
           }
-          if (matchesKey(data, "ctrl+d")) {
-            done({ allowed: false, decision: "deny" });
-            return;
-          }
-          tui.requestRender();
-        },
-        invalidate(): void {},
-      };
+        };
 
-      return component;
-    },
-  );
+        const handleInput = interaction.createInputHandler({
+          decode(data) {
+            const expandKey =
+              typeof keybindings?.matches === "function"
+                ? Boolean(keybindings.matches(data, "app.tools.expand"))
+                : matchesKey(data, "ctrl+o");
+            return {
+              expand: expandKey && publishedPreview,
+              tab: matchesKey(data, "tab"),
+              escape: matchesKey(data, "escape"),
+              approve: matchesKey(data, "ctrl+y"),
+              deny: matchesKey(data, "ctrl+d"),
+              saveUser: Boolean(
+                allowPattern && matchesKey(data, "ctrl+shift+a"),
+              ),
+              saveProject: Boolean(allowPattern && matchesKey(data, "ctrl+a")),
+              editRule: Boolean(allowPattern && matchesKey(data, "ctrl+e")),
+              subcommands: data === "s" || matchesKey(data, "ctrl+s"),
+            };
+          },
+          editorMode,
+          cancelled: () => signal.aborted,
+          dispatch,
+        });
+        return { render, handleInput };
+      },
+      () => signal.aborted,
+    );
+
+  try {
+    if (publishedPreview && toolCallId) {
+      pi.appendEntry?.<PermissionPreview>("permission-preview", {
+        title,
+        body: previewText ?? body,
+        ...(stickyHeader ? { stickyHeader } : {}),
+        toolCallId,
+        reviewId,
+      });
+    }
+    return await present();
+  } finally {
+    interaction.takeSettlement();
+    detachAbortListener?.();
+  }
 }
 
 function permissionParentSessionId(ctx: PermissionContext): string {
@@ -1487,7 +1229,6 @@ async function presentOnNativePromptQueue(
   const abort = new AbortController();
   const abortFromParent = (): void => abort.abort();
   ctx.signal?.addEventListener("abort", abortFromParent);
-  const release = trackSessionPromptAbort(sessionId, abort);
   let outcome: PermissionResult | undefined;
   try {
     const prompt = presentBoundPrompt(
@@ -1496,6 +1237,7 @@ async function presentOnNativePromptQueue(
         operation: "prompt_queue",
         nonce: NATIVE_PROMPT_QUEUE_NONCE,
         toolCallId: queueId,
+        sessionId,
       },
       async (prompt) => {
         if (prompt.toolCallId !== queueId || promptWasCancelled(abort.signal)) {
@@ -1521,18 +1263,17 @@ async function presentOnNativePromptQueue(
     } finally {
       if (onAbort) abort.signal.removeEventListener("abort", onAbort);
     }
+    if (bound && !bound.ok) abort.abort();
     const accepted =
       !bound || promptWasCancelled(abort.signal)
         ? { allowed: false as const, decision: "cancel" as const }
         : acceptBoundPermission(bound, outcome, queueId);
     if (outcome?.allowed && !accepted.allowed && request.toolCallId) {
       ctx.discardNativeSteering?.(request.toolCallId);
-      pendingSteering.delete(request.toolCallId);
     }
     return accepted;
   } finally {
     ctx.signal?.removeEventListener("abort", abortFromParent);
-    release();
   }
 }
 
@@ -2657,131 +2398,6 @@ async function handleUnknownToolPermission(
   if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
 }
 
-async function handleRegisteredSessionStart(
-  ctx: PermissionContext,
-  options: { reportNativeProbe?: boolean } = {},
-): Promise<void> {
-  const nativePackage = resolveNativePackagePath();
-  if (options.reportNativeProbe !== false && nativePackage) {
-    const nativeResult = await loadNativePackageProbe(nativePackage);
-    if (ctx.hasUI) {
-      ctx.ui.notify?.(
-        nativeResult.engine === "native"
-          ? "Native tool-permissions probe active (contract v1)."
-          : `WASM tool-permissions probe failed; no alternate engine ran. ${nativeResult.reason}`,
-        nativeResult.engine === "native" ? "info" : "warning",
-      );
-    }
-  }
-  if (isYoloModeEnabled()) {
-    if (ctx.hasUI) {
-      ctx.ui.notify?.(
-        "YOLO permission mode active via environment variable.",
-        "warning",
-      );
-    }
-    audit({
-      tool: "permissions",
-      decision: "yolo_mode_activated",
-      cwd: ctx.cwd,
-    });
-  }
-  if (process.env.PI_SUBAGENT_DEBUG === "1" && ctx.hasUI) {
-    ctx.ui.notify?.(`Subagent debug log: ${subagentDebugPath()}`, "info");
-  }
-}
-
-async function handleRegisteredPermissionsCommand(
-  args: string,
-  ctx: ExtensionCommandContext,
-): Promise<void> {
-  const target = resolvePermissionEditorTarget(args, ctx.cwd);
-  if ("error" in target) {
-    ctx.ui.notify(target.error, "error");
-    return;
-  }
-  try {
-    await editPermissionsInExternalEditor(ctx, target);
-  } catch (error) {
-    ctx.ui.notify(
-      error instanceof Error ? error.message : String(error),
-      "error",
-    );
-  }
-}
-
-function handleRegisteredSessionShutdown(ctx: any): void {
-  pendingSteering.clear();
-  promptedPreviews.clear();
-  pendingPreviewReviews.clear();
-  previewReviewOverrides.clear();
-  const sessionId = permissionParentSessionId(ctx);
-  abortSessionPromptPresentations(sessionId);
-  closePermissionPromptQueue(sessionId);
-}
-
-function handleRegisteredToolResult(
-  event: ToolResultEvent,
-): { content?: ToolResultEvent["content"] } | undefined {
-  promptedPreviews.delete(event.toolCallId);
-  const steering = pendingSteering.get(event.toolCallId);
-  if (!steering) return undefined;
-  pendingSteering.delete(event.toolCallId);
-  return {
-    content: [
-      ...event.content,
-      // Providers may join text blocks into one string, so the marker text
-      // itself must signal this is not part of the tool's own output.
-      {
-        type: "text",
-        text: `\n\n<user-steering source="permission-prompt">\n${steering}\n</user-steering>`,
-      },
-    ],
-  };
-}
-
-function renderRegisteredPermissionPreview(
-  entry: { data?: PermissionPreview },
-  options: { expanded: boolean },
-  theme: any,
-): Component | undefined {
-  const preview = entry.data;
-  if (
-    !preview ||
-    typeof preview.title !== "string" ||
-    typeof preview.body !== "string"
-  )
-    return undefined;
-  const capturedExpanded = options.expanded;
-  return {
-    render(width: number): string[] {
-      const id =
-        typeof preview.toolCallId === "string" ? preview.toolCallId : undefined;
-      const override = id ? previewReviewOverrides.get(id) : undefined;
-      const pending = id !== undefined && pendingPreviewReviews.has(id);
-      const expanded = override ?? (pending ? true : capturedExpanded);
-      const header = theme.fg("accent", theme.bold(preview.title));
-      const stickyHeader =
-        typeof preview.stickyHeader === "string"
-          ? `\n${theme.fg("muted", preview.stickyHeader)}`
-          : "";
-      if (pending && expanded) {
-        // Review phase: the prompt frame below already carries title, path, and hints.
-        return new Text(preview.body, 0, 0).render(width);
-      }
-      if (!pending) {
-        // Once prompt is settled, omit preview rendering so only native tool widget remains in transcript.
-        return [];
-      }
-      const content = expanded
-        ? `${header}${stickyHeader}\n\n${preview.body}`
-        : `${header}${stickyHeader}\n\n${theme.fg("dim", `${preview.body.split("\n").length} lines — Ctrl+O to expand`)}`;
-      return new Text(content, 0, 0).render(width);
-    },
-    invalidate(): void {},
-  };
-}
-
 async function handleRegisteredToolCall(
   event: any,
   extensionContext: any,
@@ -2789,6 +2405,10 @@ async function handleRegisteredToolCall(
   steering: {
     recordSteering(id: string, text: string): boolean;
     discardSteering(id: string): boolean;
+    trackPermissionPreview(
+      id: string,
+      review: PromptInteraction,
+    ): number | null;
   },
 ): Promise<ToolCallEventResult> {
   // Bind the pi tool-call identity to this invocation so prompts and
@@ -2798,6 +2418,7 @@ async function handleRegisteredToolCall(
     toolCallId: event.toolCallId,
     recordNativeSteering: steering.recordSteering,
     discardNativeSteering: steering.discardSteering,
+    trackNativePreview: steering.trackPermissionPreview,
   };
   // Child sessions expose this bridge as their only tool. Its payload is
   // authorized by the parent boundary, so the child-side policy must not
@@ -2862,32 +2483,37 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
   const steering = {
     recordSteering: (_id: string, _text: string): boolean => false,
     discardSteering: (_id: string): boolean => false,
+    trackPermissionPreview: (
+      _id: string,
+      _review: PromptInteraction,
+    ): number | null => null,
+  };
+  const registrationNodeHost = {
+    ...nodeHost,
+    environment: {
+      ...nodeHost.environment,
+      homedir: () =>
+        permissionAuditHomeForTests ?? nodeHost.environment.homedir(),
+    },
+    time: {
+      ...nodeHost.time,
+      nowIso: () =>
+        permissionAuditNowForTests?.().toISOString() ?? nodeHost.time.nowIso(),
+    },
   };
   const nativeRegistration = registerNativeToolPermissionsCallbacks(
     pi,
     Object.assign(steering, {
-      renderPermissionPreview: (entry, options, theme) =>
-        renderRegisteredPermissionPreview(
-          entry as { data?: PermissionPreview },
-          options as { expanded: boolean },
-          theme,
-        ),
-      handleSessionStart: (_event, ctx) =>
-        handleRegisteredSessionStart(ctx as PermissionContext, {
-          reportNativeProbe: false,
-        }),
+      launchExternalEditor: (tui, path) =>
+        launchExternalEditor(tui as TuiController, path),
+      projectConfig: piProjectConfig,
+      textRenderer: {
+        renderText: (text, width) => new Text(text, 0, 0).render(width),
+      },
       authorizeToolCall: (event, ctx) =>
         handleRegisteredToolCall(event, ctx, pi, steering),
-      handleToolResult: (event) =>
-        handleRegisteredToolResult(event as ToolResultEvent),
-      handleSessionShutdown: (_event, ctx) =>
-        handleRegisteredSessionShutdown(ctx),
-      handlePermissionsCommand: (args, ctx) =>
-        handleRegisteredPermissionsCommand(
-          String(args),
-          ctx as ExtensionCommandContext,
-        ),
     } satisfies NativeRegistrationBridge),
+    registrationNodeHost,
   );
 
   if (nativeRegistration.mode !== "native") {

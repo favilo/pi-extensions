@@ -1,0 +1,50 @@
+# e19s09 production callback inventory
+
+This inventory covers the production registration bridge and the callback arguments still supplied to standalone WASM exports. Pi’s native `ExtensionAPI` methods and event/context fields are already part of the `ScopedPi`/`Pi` boundary.
+
+| Capability | Current Rust consumer | Classification | Destination |
+| --- | --- | --- | --- |
+| `authorizeToolCall` | `registration::register_tool_call` | Temporary policy and orchestration | Move authorization into Rust; remove callback. |
+| `handleToolResult` (removed) | Formerly the registration result handler | Temporary permission-result state | Rust leaves ordinary results unchanged and consumes invocation-bound steering once. |
+| `recordSteering` / `discardSteering` | Rust injects these into the bridge for the TypeScript authorization handler | Temporary reverse policy bridge | Remove with `authorizeToolCall`; Rust retains the state directly. |
+| `permissionPreviewSummary` (removed) | Formerly the preview renderer | Preview visibility and state | `interactive::preview` reads the specific Rust review for the Pi invocation. |
+| `drawPermissionPreviewText` (removed) | Formerly the preview renderer | Pi/TUI drawing | Use `ScopedPi::text_renderer` for generic styled text drawing only. |
+| `trackPermissionPreview` | Rust injects this into the temporary authorization bridge | Temporary reverse adapter | Associates a Pi tool-call ID with a Rust review; remove when Rust builds the full tool-call prompt. Parent-side prompts look up their scoped Rust session registry. |
+| `launchExternalEditor` | `interactive::editor` via `ScopedPi::external_editor` | Pi/TUI interaction (stops/restarts the TUI) | Keep behind a typed Pi-specific `ScopedPi` capability. |
+| `projectConfig` | `interactive::editor` via `ScopedPi::project_config` | Pi configuration and persisted project trust lookup | Supplies only the agent directory, project configuration directory name, and trust entry. Rust derives and validates the destination. |
+| `resolvePermissionEditorTarget` (removed) | Formerly the external editor adapter | Temporary policy/path-trust decision | `interactive::editor` now parses scope, resolves the target, and checks trust. |
+| `preparePermissionsFile` (removed) | Formerly the external editor adapter | Generic host filesystem operation | Rust orchestrates `fileSystem.dirname`, `mkdir`, and `appendFile`. |
+| `handleSessionStart` (removed) | none | Obsolete declaration | Lifecycle is registered by Rust. |
+
+## Standalone WASM callback arguments
+
+| Export or binding | Callbacks | Classification and destination |
+| --- | --- | --- |
+| `evaluatePathTrust` | Positional canonicalize/read/directory callbacks (removed) | Rust uses `NodeHost.fileSystem` for generic filesystem operations. `native-path-trust.test.ts` covers canonicalization, directory-only patterns, and `.aiignore` enforcement through the host. |
+| `writeAudit` | `append` (removed) | Rust uses `audit::storage` with the shared `NodeHost` primitives. `native-audit-write.test.ts` covers dated writes, legacy fallback, and denial if neither destination is writable. |
+| `executeTool` | `execute` supplied by the caller | Pi-specific tool execution (including parent-side execution for a child). Keep a typed adapter without permission decisions. |
+| `decidePrompt` | `present` | Pi UI presentation plus temporary outcome/state translation. Retain Pi UI primitives; remove translation when Rust owns presentation. |
+| `PromptInteraction.presentCustom` | `setup`, `cancelled`, returned `render` and `handleInput` | Mixed Pi UI and temporary review state. Split Pi primitives from Rust presenter and state. |
+| `PromptInteraction.createInputHandler` | `decode`, `editorMode`, `cancelled`, `dispatch` | Keep Pi key decoding, editor integration, and abort signals behind typed adapters. Rust owns input routing and action policy. |
+| `PromptInteraction.createRenderer` | `styled`, `body`, `editor`, `editorMode`, `hasMessage` | Pi typography/editor primitives plus temporary rendering decisions. Rust owns content and rendering choices. |
+| `PromptInteraction.persistRule` | `persist` (removed) | Rust checks review state, selects subcommand rules, resolves the policy destination, and writes through `NodeHost`. Pi supplies project configuration and trust facts. |
+
+`saveRule` and `PromptInteraction.persistRule` share Rust policy-file storage. The prompt and `/permissions` also share Rust policy destination checks; the command still exposes `user` and `local`.
+
+## NodeHost capabilities already separated
+
+- `environment`: `get`, `homedir`.
+- `time`: `nowIso`, `parseIso`.
+- `fileSystem`: `dirname`, `join`, `tmpdir`, `mkdtemp`, `mkdir`, `appendFile`, `exists`, `link`, `readFile`, `readFileIfExists`, `writeFile`, `realpath`, `lstat`, `isDirectory`, `readdir`, `readlink`, `rename`, `rm`, `symlink`, and `unlink`.
+
+`createPrivateTempDir` and startup `appendAuditLine` have been removed. Rust owns the startup debug destination and audit storage policy. The legacy TypeScript debug writer reads the announced destination via a temporary read-only WASM export.
+
+## Parity contracts
+
+- `native-registration.test.ts`: separate host registration, policy file preparation, preview and tool-result behavior, `mkdtemp`, startup audit migration/rotation, and shutdown.
+- `index.test.ts`: production registration and writing to the private debug destination announced by Rust.
+- `native-audit-write.test.ts`, `native-path-trust.test.ts`, `native-rule-save.test.ts`, `native-tool-execution.test.ts`, and `native-prompt-queue.test.ts`: existing behavior contracts for standalone exports. Expand these in each migration slice; the presence of a contract does not imply migration is complete.
+
+## Boundary rule
+
+`NodeHost` must contain only generic Node/OS operations. `ScopedPi` contains Pi session, command, and TUI integration. Neither receives permission policy, trust decisions, renderer decisions, or authorization state from TypeScript.

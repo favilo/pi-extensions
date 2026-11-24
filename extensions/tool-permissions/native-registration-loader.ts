@@ -1,4 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { NativeNodeHost } from "./node-host.ts";
+import type { PromptInteraction } from "./native-prompt-queue.ts";
+import type { NativeProjectConfig } from "./pi-project-config.ts";
 import {
   createNativeProbeRequest,
   decodeNativeProbeResponse,
@@ -25,16 +28,14 @@ export type NativeRegistrationBridge = {
   discardSteering?(toolCallId: string): boolean;
   /** Temporary host boundary for UI, filesystem, and Pi-specific authorization behavior. */
   authorizeToolCall?(event: unknown, context: unknown): unknown;
-  renderPermissionPreview?(
-    entry: unknown,
-    options: unknown,
-    theme: unknown,
-  ): unknown;
-  handleSessionStart?(event: unknown, ctx: unknown): unknown;
-  authorizeToolCall?(event: unknown, context: unknown): unknown;
-  handleToolResult?(event: unknown, ctx: unknown): unknown;
-  handleSessionShutdown?(event: unknown, ctx: unknown): unknown;
-  handlePermissionsCommand?(args: unknown, ctx: unknown): unknown;
+  trackPermissionPreview?(
+    toolCallId: string,
+    review: PromptInteraction,
+  ): number | null;
+  textRenderer?: { renderText(text: string, width: number): string[] };
+  /** Launch an external editor with the Pi TUI suspended and terminal inherited. */
+  launchExternalEditor?(tui: unknown, path: string): Promise<boolean>;
+  projectConfig?: NativeProjectConfig;
 };
 
 type NativeRegistrationModule = {
@@ -47,12 +48,14 @@ type NativeRegistrationModule = {
     },
     pi: NativeRegistrationHost,
     bridge?: NativeRegistrationBridge,
+    nodeHost?: NativeNodeHost,
   ): unknown;
 };
 
 export function registerNativeToolPermissionsCallbacks(
   pi: NativeRegistrationHost,
   bridge?: NativeRegistrationBridge,
+  _nodeHost?: NativeNodeHost,
 ): NativeRegistrationResult {
   const packagePath = resolveNativePackagePath();
   if (!packagePath)
@@ -86,6 +89,7 @@ export function registerNativeToolPermissionsCallbacks(
       },
       pi,
       bridge,
+      _nodeHost,
     ) as Record<string, unknown>;
     if (!response || typeof response !== "object" || Array.isArray(response))
       return {

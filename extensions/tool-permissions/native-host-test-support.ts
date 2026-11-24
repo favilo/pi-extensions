@@ -1,7 +1,45 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setNativePackagePathForTests } from "./native-package.ts";
+
+/** Generic NodeHost capabilities required by native registration tests. */
+export const NATIVE_NODE_HOST = {
+  environment: {
+    get(name: string): string | undefined {
+      return process.env[name];
+    },
+    homedir: () => join(tmpdir(), "pi-fixture-home"),
+  },
+  time: {
+    nowIso(): string {
+      return new Date().toISOString();
+    },
+    parseIso: Date.parse,
+  },
+  fileSystem: {
+    dirname,
+    join,
+    tmpdir,
+    mkdtemp: mkdtempSync,
+    mkdir(): void {},
+    appendFile(): void {},
+    exists: () => false,
+    link(): void {},
+    readFile: () => "",
+    readFileIfExists: () => undefined,
+    writeFile(): void {},
+    realpath: (path: string) => path,
+    lstat: () => undefined,
+    isDirectory: () => false,
+    readdir: () => [],
+    readlink: () => "",
+    rename(): void {},
+    rm(): void {},
+    symlink(): void {},
+    unlink(): void {},
+  },
+};
 
 /** Minimal native package exports that register host callbacks through the bridge. */
 export const NATIVE_REGISTRATION_STUB = `
@@ -12,22 +50,22 @@ exports.probe = (request) => ({
   nonce: request.nonce,
 });
 exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
-  pi.on("session_start", (event, ctx) => bridge.handleSessionStart(event, ctx));
+  pi.on("session_start", () => undefined);
   pi.on("tool_call", (event, ctx) => bridge.authorizeToolCall?.(event, ctx));
-  pi.on("tool_result", (event, ctx) => bridge.handleToolResult?.(event, ctx));
+  pi.on("tool_result", () => undefined);
   pi.on("session_shutdown", (event, ctx) =>
     bridge.handleSessionShutdown?.(event, ctx),
   );
   if (typeof pi.registerCommand === "function") {
     pi.registerCommand("permissions", {
       description: "Edit user or local tool permissions",
-      handler: (args, ctx) => bridge.handlePermissionsCommand?.(args, ctx),
+      handler: () => {},
     });
   }
   if (typeof pi.registerEntryRenderer === "function") {
     pi.registerEntryRenderer(
       "permission-preview",
-      bridge.renderPermissionPreview,
+      () => undefined,
     );
   }
   return {

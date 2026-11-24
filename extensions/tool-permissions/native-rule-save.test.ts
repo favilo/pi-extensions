@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,19 +14,53 @@ import test from "node:test";
 import { parsePermissions } from "./config.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
 import {
+  bundledNativePackagePath,
+  requireNativePackage,
+} from "./native-package.ts";
+import { nodeHost } from "./node-host.ts";
+import {
   NATIVE_RULE_SAVE_NONCE,
   savePermissionRule,
 } from "./native-rule-save.ts";
-import { saveSubcommandAllowRules } from "./bash-subcommands.ts";
-import { saveToolPermissionRule } from "./index.ts";
 
-test("a user save patches the approved rule once", () => {
+test("a successful WASM rule save commits the rule to the policy file", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-wasm-rule-save-host-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const destination = join(root, "permissions.toml");
+  const rule = { path: "^/work/notes\\.txt$" };
+  writeFileSync(destination, "[permissions]\n");
+  const request = {
+    version: NATIVE_CONTRACT_VERSION,
+    operation: "rule_save",
+    nonce: NATIVE_RULE_SAVE_NONCE,
+    // Allows the pre-migration export to produce its patch without persisting it.
+    source: "[permissions]\n",
+    destination,
+    tool: "read",
+    ruleJson: JSON.stringify(rule),
+  };
+  const native = requireNativePackage(bundledNativePackagePath()) as {
+    saveRule(
+      input: typeof request,
+      host: typeof nodeHost,
+    ): ReturnType<typeof savePermissionRule>;
+  };
+
+  const result = native.saveRule(request, nodeHost);
+
+  assert.equal(result.allowed, true);
+  assert.deepEqual(
+    parsePermissions(readFileSync(destination, "utf8")).read?.allow,
+    [rule],
+  );
+});
+
+test("a user save creates a missing policy file with the approved rule", () => {
   const destination = join(
     mkdtempSync(join(tmpdir(), "pi-wasm-rule-save-")),
     "permissions.toml",
   );
   const rule = { path: "^/work/notes\\.txt$" };
-  writeFileSync(destination, "[permissions]\n");
 
   const result = savePermissionRule({
     version: NATIVE_CONTRACT_VERSION,
@@ -64,7 +99,10 @@ test("a project save patches the approved rule once", () => {
   writeFileSync(destination, "[permissions]\n");
   const before = readFileSync(destination, "utf8");
 
-  const allowed = saveToolPermissionRule({
+  const { allowed } = savePermissionRule({
+    version: NATIVE_CONTRACT_VERSION,
+    operation: "rule_save",
+    nonce: NATIVE_RULE_SAVE_NONCE,
     destination,
     scope: "project",
     tool: "read",
@@ -200,39 +238,4 @@ test("a failed save keeps the previous file and does not allow", () => {
   } finally {
     chmodSync(root, 0o755);
   }
-});
-
-test("a subcommand save patches the approved rule once through WASM", () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-wasm-subcommand-save-"));
-  const destination = join(root, "permissions.toml");
-  const expectedPath = join(root, "expected.toml");
-  const rule = { command: "^git$" };
-  writeFileSync(destination, "[permissions]\n");
-  writeFileSync(expectedPath, "[permissions]\n");
-
-  const expected = savePermissionRule({
-    version: NATIVE_CONTRACT_VERSION,
-    operation: "rule_save",
-    nonce: NATIVE_RULE_SAVE_NONCE,
-    destination: expectedPath,
-    scope: "user",
-    tool: "bash",
-    rule,
-  });
-  const allowed = saveSubcommandAllowRules(destination, ["git"]);
-  const actual = readFileSync(destination, "utf8");
-  const saved = parsePermissions(actual).bash;
-  console.log(
-    JSON.stringify({
-      destination,
-      rule,
-      allowed,
-      rules: saved?.allow.length ?? 0,
-    }),
-  );
-
-  assert.equal(expected.ok, true);
-  assert.equal(allowed, true);
-  assert.equal(actual, readFileSync(expectedPath, "utf8"));
-  assert.deepEqual(saved, { allow: [rule], deny: [] });
 });

@@ -1,13 +1,19 @@
 import "../test-support/forbid-fetch.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { parsePermissions } from "./config.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
+import { nodeHost } from "./node-host.ts";
 import toolPermissionPolicy, { promptToolPermissionRequest } from "./index.ts";
 import {
   NATIVE_PROMPT_QUEUE_NONCE,
   PromptQueueDecision,
   presentBoundPrompt,
+  createPromptInteraction,
 } from "./native-prompt-queue.ts";
 import {
   bundledNativePackagePath,
@@ -18,6 +24,84 @@ type VisiblePrompt = {
   handleInput(data: string): void;
   render(width: number): string[];
 };
+
+test("a WASM review save persists the rule before allowing the current call", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-wasm-review-save-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const destination = join(root, "permissions.toml");
+  const rule = { path: "^/work/notes\\.txt$" };
+  const native = requireNativePackage(bundledNativePackagePath()) as {
+    PromptInteraction: new (count: number) => {
+      persistRule(
+        intent: string,
+        request: unknown,
+        host: unknown,
+        config: unknown,
+      ): string | { outcome: string };
+    };
+  };
+  const interaction = new native.PromptInteraction(0);
+  // The previous ABI can settle successfully, but this function never writes a file.
+  const request = Object.assign(() => true, {
+    cwd: root,
+    scope: "user",
+    tool: "read",
+    ruleJson: JSON.stringify(rule),
+  });
+  const result = interaction.persistRule("review", request, nodeHost, {
+    agentDir: () => root,
+    configDirName: ".pi",
+    trustEntry: () => null,
+  });
+
+  assert.equal(
+    typeof result === "string" ? result : result.outcome,
+    "allow_current",
+  );
+  assert.ok(
+    existsSync(destination),
+    "allow-current must follow a persisted rule",
+  );
+  assert.deepEqual(
+    parsePermissions(readFileSync(destination, "utf8")).read?.allow,
+    [rule],
+  );
+});
+
+test("WASM saves only the selected subcommands and leaves the current call in review", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-wasm-subcommand-save-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const prompt = createPromptInteraction(3);
+  assert.equal(prompt.openSubcommands(), true);
+  assert.equal(prompt.selectSubcommand("2"), true);
+
+  const result = prompt.persistRule(
+    "subcommands",
+    {
+      cwd: root,
+      scope: "user",
+      tool: "bash",
+      subcommands: ["jj status", "not selected", "echo a.b"],
+    },
+    nodeHost,
+    {
+      agentDir: () => root,
+      configDirName: ".pi",
+      trustEntry: () => null,
+    },
+  );
+
+  assert.equal(result.outcome, "saved_for_future");
+  assert.equal(result.count, 2);
+  assert.equal(prompt.isOpen(), true);
+  const saved = parsePermissions(
+    readFileSync(join(root, "permissions.toml"), "utf8"),
+  );
+  assert.deepEqual(saved.bash?.allow, [
+    { command: "^jj status$" },
+    { command: "^echo a\\.b$" },
+  ]);
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -36,7 +120,7 @@ test(
     const script = `
     const assert = require('node:assert/strict');
     const path = require('node:path');
-    const loader = path.resolve('extensions/tool-permissions/native/generated/index.wasi.cjs');
+    const loader = path.resolve('native/generated/index.wasi.cjs');
     const request = { version: 1, operation: 'prompt_queue', nonce: 'test', toolCallId: 'reused-id' };
     (async () => {
       let native = require(loader);
@@ -454,6 +538,35 @@ test("steering stays bound to the prompt that submitted it", async () => {
 });
 
 test(
+  "a non-boolean host confirmation cannot authorize the queued request",
+  { timeout: 5000 },
+  async () => {
+    const result = await promptToolPermissionRequest(
+      { sendUserMessage() {} },
+      {
+        cwd: "/workspace/project",
+        hasUI: true,
+        mode: "rpc",
+        sessionId: "malformed-host-confirmation",
+        ui: {
+          async confirm() {
+            return "yes" as unknown as boolean;
+          },
+        },
+      },
+      {
+        actor: { kind: "main" },
+        toolName: "read",
+        input: { path: "notes.md" },
+        cwd: "/workspace/project",
+        toolCallId: "malformed-host-confirmation",
+      },
+    );
+    assert.equal(result, "deny");
+  },
+);
+
+test(
   "an aborted permission request cannot allow after a late UI confirmation",
   { timeout: 5000 },
   async () => {
@@ -684,8 +797,138 @@ test(
   },
 );
 
+test(
+  "cancellation during key decoding prevents further prompt actions",
+  { timeout: 5000 },
+  async () => {
+    const controller = new AbortController();
+    const opened = deferred<VisiblePrompt>();
+    let redraws = 0;
+    const pending = promptToolPermissionRequest(
+      { sendUserMessage() {} },
+      {
+        cwd: "/workspace/project",
+        hasUI: true,
+        mode: "tui",
+        sessionId: "abort-during-key-decode",
+        signal: controller.signal,
+        ui: {
+          confirm: async () => false,
+          custom(factory) {
+            return new Promise((done) => {
+              const prompt = factory(
+                {
+                  requestRender() {
+                    redraws += 1;
+                  },
+                  stop() {},
+                  start() {},
+                },
+                {},
+                {
+                  matches() {
+                    controller.abort();
+                    return false;
+                  },
+                },
+                done,
+              ) as VisiblePrompt;
+              opened.resolve(prompt);
+            });
+          },
+        },
+      },
+      {
+        actor: { kind: "main" },
+        toolName: "read",
+        input: { path: "notes.md" },
+        cwd: "/workspace/project",
+        toolCallId: "abort-during-key-decode",
+      },
+    );
+    (await opened.promise).handleInput("\t");
+    assert.equal(await pending, "cancel");
+    assert.equal(redraws, 0, "a cancelled key must not dispatch an action");
+  },
+);
+
+test(
+  "a cancelled custom factory does not prepare an editor",
+  { timeout: 5000 },
+  async () => {
+    const controller = new AbortController();
+    const delayedFactory = deferred<() => void>();
+    let editorSetups = 0;
+    const ui = {
+      confirm: async () => false,
+      getEditorComponent() {
+        editorSetups += 1;
+        return undefined;
+      },
+      custom<T>(
+        factory: (
+          tui: { requestRender(): void; stop(): void; start(): void },
+          theme: unknown,
+          keys: unknown,
+          done: (result: T) => void,
+        ) => unknown,
+      ): Promise<T> {
+        return new Promise<T>((done) => {
+          delayedFactory.resolve(() => {
+            factory(
+              { requestRender() {}, stop() {}, start() {} },
+              {},
+              {},
+              done,
+            );
+          });
+        });
+      },
+    };
+    const request = {
+      actor: { kind: "main" as const },
+      toolName: "read",
+      input: { path: "notes.md" },
+      cwd: "/workspace/project",
+    };
+    const pending = promptToolPermissionRequest(
+      { sendUserMessage() {} },
+      {
+        cwd: request.cwd,
+        hasUI: true,
+        mode: "tui",
+        sessionId: "late-prompt-factory",
+        signal: controller.signal,
+        ui,
+      },
+      request,
+    );
+    const create = await delayedFactory.promise;
+    controller.abort();
+    create();
+    assert.equal(await pending, "cancel");
+    assert.equal(
+      await promptToolPermissionRequest(
+        { sendUserMessage() {} },
+        {
+          cwd: request.cwd,
+          hasUI: true,
+          mode: "rpc",
+          sessionId: "after-late-prompt-factory",
+          ui: { confirm: async () => false },
+        },
+        request,
+      ),
+      "deny",
+      "the next queued request can still run",
+    );
+    assert.equal(editorSetups, 0);
+  },
+);
+
 test("promptToolPermissionRequest holds the native queue until the visible prompt settles", async () => {
   const components: VisiblePrompt[] = [];
+  let renders = 0;
   const pending = promptToolPermissionRequest(
     { sendUserMessage() {} },
     {
@@ -709,7 +952,13 @@ test("promptToolPermissionRequest holds the native queue until the visible promp
         ): Promise<T> {
           return new Promise<T>((resolve) => {
             const component = factory(
-              { requestRender() {}, stop() {}, start() {} },
+              {
+                requestRender() {
+                  renders += 1;
+                },
+                stop() {},
+                start() {},
+              },
               {
                 fg: (_color: string, text: string) => text,
                 bold: (text: string) => text,
@@ -777,6 +1026,13 @@ test("promptToolPermissionRequest holds the native queue until the visible promp
     );
     components[0].handleInput("\x04");
     assert.equal(await pending, "deny");
+    const settledRenders = renders;
+    components[0].handleInput("\t");
+    assert.equal(
+      renders,
+      settledRenders,
+      "a settled prompt no longer accepts input",
+    );
     await queued;
     assert.equal(nativePresented, true);
   } finally {
