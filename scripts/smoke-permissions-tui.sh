@@ -125,6 +125,82 @@ press Ctrl+Y
 wait_for 'SMOKE_STEERING_DELIVERED_ONCE'
 test -f "$scratch/project/smoke-tool-ran"
 
+submit 'Deny the context export'
+wait_for 'Export subagent result?'
+wait_for 'Path: context.json'
+wait_for 'Child ID: smoke-child'
+press Tab
+type_text 'choose another export path'
+press Ctrl+D
+wait_for 'User denied write. (reason: choose another export path)'
+test ! -e "$scratch/project/context.json"
+wait_for 'Fixture turn finished'
+
+submit 'Approve the context export'
+wait_for 'Export subagent result?'
+press Ctrl+Y
+wait_for 'SMOKE_EXPORT_WRITTEN'
+grep -Fx 'fixture context' "$scratch/project/context.json"
+canonical_project=$(cd "$scratch/project" && pwd -P)
+jq -se --arg path "$canonical_project/context.json" '
+  [.[] | select(.tool == "write" and .path == $path) | [.decision, .steering]]
+  == [["deny", "choose another export path"], ["allow_once", null]]
+' "$scratch/.pi/tool-permissions/audit.log" >/dev/null
+
+mkdir "$scratch/agent/permissions.toml"
+submit 'Deny the policy warning context export'
+wait_for 'Permission policy warning'
+wait_for 'User permission policy could not be read:'
+press Ctrl+D
+wait_for 'Tool call blocked because the permission policy could not be read.'
+test ! -e "$scratch/project/warning-export.json"
+wait_for 'Fixture turn finished'
+
+submit 'Approve the policy warning context export'
+wait_for 'Permission policy warning'
+press Ctrl+Y
+wait_for 'SMOKE_WARNING_EXPORT_WRITTEN'
+grep -Fx 'fixture context' "$scratch/project/warning-export.json"
+
+printf 'SMOKE_WARNING_READ_CONTENT\n' > "$scratch/project/warning-read.txt"
+printf 'warning-read.txt\n' > "$scratch/project/.aiignore"
+submit 'Approve the policy warning read'
+wait_for 'Permission policy warning'
+wait_for 'User permission policy could not be read:'
+press Ctrl+Y
+wait_for 'SMOKE_WARNING_READ_SUCCEEDED'
+
+jq -se --arg path "$scratch/agent/permissions.toml" '
+  [.[] | select(.tool == "permissions" and .path == $path) | .decision]
+  == ["deny_policy_error", "allow_once_policy_warning", "allow_once_policy_warning"]
+' "$scratch/.pi/tool-permissions/audit.log" >/dev/null
+rmdir "$scratch/agent/permissions.toml"
+
+printf '[z-a]\n' > "$scratch/project/.aiignore"
+submit 'Deny the path warning read'
+wait_for 'Permission file needs attention'
+wait_for 'This does not save a rule.'
+press Tab
+type_text 'fix the ignore file first'
+press Ctrl+D
+wait_for 'User denied read. (reason: fix the ignore file first)'
+jq -se --arg path "$canonical_project/warning-read.txt" '
+  [.[] | select(.tool == "read" and .path == $path) | [.decision, .steering]]
+  == [["deny", "fix the ignore file first"]]
+' "$scratch/.pi/tool-permissions/audit.log" >/dev/null
+
+rm -- "$scratch/project/.aiignore"
+printf 'SMOKE_EXTERNAL_READ_CONTENT\n' > "$scratch/external-read.txt"
+submit 'Approve the external read'
+wait_for 'Allow external read path?'
+wait_for 'Rules are stored under permissions.read'
+press Ctrl+Y
+wait_for 'SMOKE_EXTERNAL_READ_SUCCEEDED'
+canonical_scratch=$(cd "$scratch" && pwd -P)
+jq -se --arg path "$canonical_scratch/external-read.txt" '
+  [.[] | select(.tool == "read" and .path == $path) | .decision] == ["allow_once"]
+' "$scratch/.pi/tool-permissions/audit.log" >/dev/null
+
 submit '/permissions user'
 wait_for 'SMOKE_EDITOR_SAVED'
 wait_for --gone '/permissions user'

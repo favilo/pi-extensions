@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 /** Generic Node-host capabilities, separate from permission policy. */
 export type NativeNodeHost = {
@@ -32,6 +32,7 @@ export type NativeNodeHost = {
   fileSystem: {
     dirname(path: string): string;
     join(base: string, name: string): string;
+    relative(base: string, path: string): string;
     tmpdir(): string;
     mkdtemp(prefix: string): string;
     mkdir(path: string, options: { recursive: boolean }): void;
@@ -69,6 +70,7 @@ export const nodeHost: NativeNodeHost = {
   fileSystem: {
     dirname,
     join,
+    relative,
     tmpdir,
     mkdtemp: mkdtempSync,
     mkdir: mkdirSync,

@@ -1,6 +1,6 @@
 //! Typed calls into the JavaScript host.
 //!
-//! ExtensionAPI methods hide property lookup and `.call`. Narrow host
+//! `ExtensionAPI` methods hide property lookup and `.call`. Narrow host
 //! callbacks, such as path canonicalization, live here too.
 
 mod bridge;
@@ -9,6 +9,7 @@ mod node_host;
 mod on_callback;
 mod path_host;
 mod project_config;
+mod regexp;
 mod session_scope;
 mod ui_host;
 
@@ -18,6 +19,7 @@ pub use node_host::{NodeFileSystem, NodeHost};
 pub use on_callback::OnCallback;
 pub use path_host::{NodePathHost, PathHost};
 pub use project_config::{ProjectConfig, ProjectTrustEntry};
+pub use regexp::JsRegExp;
 pub use session_scope::{Callback, ScopedPi};
 pub use ui_host::{TextRenderer, Ui};
 
@@ -28,13 +30,15 @@ use napi::bindgen_prelude::{
 use napi::{Env, Error, Result};
 
 type PiFunction = FunctionRef<FnArgs<(String, Unknown<'static>)>, ()>;
+type ExecArgs = FnArgs<(String, Vec<String>)>;
+type PiExec = FunctionRef<ExecArgs, Unknown<'static>>;
 
 /// Bound Pi methods, invoked only with a live environment on its JS thread.
 pub struct Pi {
     on: PiFunction,
     register_command: PiFunction,
     register_entry_renderer: PiFunction,
-    exec: Option<FunctionRef<FnArgs<(String, Vec<String>)>, Unknown<'static>>>,
+    exec: Option<PiExec>,
 }
 
 impl TypeName for Pi {
@@ -64,9 +68,7 @@ impl FromNapiValue for Pi {
             register_command: bound("registerCommand")?,
             register_entry_renderer: bound("registerEntryRenderer")?,
             exec: object
-                .get_named_property::<Function<FnArgs<(String, Vec<String>)>, Unknown<'static>>>(
-                    "exec",
-                )
+                .get_named_property::<Function<ExecArgs, Unknown<'static>>>("exec")
                 .ok()
                 .map(|method| method.bind(object).and_then(|bound| bound.create_ref()))
                 .transpose()?,
@@ -75,6 +77,8 @@ impl FromNapiValue for Pi {
 }
 
 impl Pi {
+    /// # Errors
+    /// Pi does not expose `exec`, or the call cannot start execution.
     pub fn exec(&self, env: &Env, command: String, args: Vec<String>) -> Result<Unknown<'static>> {
         let exec = self
             .exec
@@ -83,11 +87,13 @@ impl Pi {
         exec.borrow_back(env)?.call(FnArgs::from((command, args)))
     }
 
+    /// # Errors
+    /// Pi cannot register the event handler.
     pub fn on<'env, Return>(
         &self,
         env: &'env Env,
         event: OnCallback,
-        handler: Function<'env, (), Return>,
+        handler: &Function<'env, (), Return>,
     ) -> Result<()>
     where
         Return: FromNapiValue,
@@ -99,6 +105,8 @@ impl Pi {
         Ok(())
     }
 
+    /// # Errors
+    /// Pi cannot register the command or receive its options.
     pub fn register_command<'env, Args, Return>(
         &self,
         env: &'env Env,
@@ -119,11 +127,13 @@ impl Pi {
         Ok(())
     }
 
+    /// # Errors
+    /// Pi cannot register the renderer.
     pub fn register_entry_renderer<'env, Return: FromNapiValue>(
         &self,
         env: &'env Env,
         name: &str,
-        renderer: Function<'env, (), Return>,
+        renderer: &Function<'env, (), Return>,
     ) -> Result<()> {
         self.register_entry_renderer
             .borrow_back(env)?

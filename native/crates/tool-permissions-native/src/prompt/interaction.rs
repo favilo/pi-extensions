@@ -2,7 +2,7 @@ use super::renderer::PromptRenderModel;
 use crate::PromptQueueDecision;
 use crate::rule_save::destination::{PolicyScope, TargetError};
 use crate::{policy, rule_save};
-use napi::bindgen_prelude::{FnArgs, Function, Object, PromiseRaw, Unknown};
+use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
 use napi::{Env, JsString};
 use napi_derive::napi;
 use parking_lot::Mutex;
@@ -18,6 +18,7 @@ pub enum SteeringNavigation {
 }
 
 #[napi(string_enum = "snake_case")]
+#[derive(Clone, Copy)]
 pub enum SteeringEditorMode {
     Plain,
     VimInsert,
@@ -195,23 +196,25 @@ impl PromptInteraction {
             let fs = host.file_system();
             let path = request
                 .scope
-                .resolve(&env, fs, &project, &request.cwd)
+                .resolve(env, fs, &project, &request.cwd)
                 .map_err(|error| match error {
                     TargetError::Untrusted => Untrusted,
                     TargetError::Host(_) => Failed,
                 })?;
             destination = Some(path.clone());
-            let rules = self.rules_to_persist(intent, &request).ok_or(Failed)?;
+            let rules = self
+                .rules_to_persist(intent, request.rule_json, request.subcommands.as_deref())
+                .ok_or(Failed)?;
             let tool = if matches!(intent, RuleSaveIntent::Subcommands) {
                 "bash".to_owned()
             } else {
                 policy::permission_key_for_tool(&request.tool)
             };
             for rule in rules {
-                if !self.can_save_rule(&intent) {
+                if !self.can_save_rule(intent) {
                     return Err(Inactive);
                 }
-                rule_save::persist(&env, fs, &path, &tool, &rule).map_err(|_| Failed)?;
+                rule_save::persist(env, fs, &path, &tool, &rule).map_err(|_| Failed)?;
                 count += 1;
             }
             Ok(())
@@ -226,12 +229,13 @@ impl PromptInteraction {
     fn rules_to_persist(
         &self,
         intent: RuleSaveIntent,
-        request: &PromptRuleSaveRequest,
+        rule: Option<String>,
+        subcommands: Option<&[String]>,
     ) -> Option<Vec<String>> {
         if !matches!(intent, RuleSaveIntent::Subcommands) {
-            return request.rule_json.clone().map(|rule| vec![rule]);
+            return rule.map(|rule| vec![rule]);
         }
-        let subcommands = request.subcommands.as_ref()?;
+        let subcommands = subcommands?;
         self.selected_subcommand_indices()
             .into_iter()
             .map(|index| {
@@ -246,14 +250,14 @@ impl PromptInteraction {
         intent: RuleSaveIntent,
         persist: impl FnOnce() -> Result<(), RuleSaveOutcome>,
     ) -> RuleSaveOutcome {
-        if !self.can_save_rule(&intent) {
+        if !self.can_save_rule(intent) {
             return RuleSaveOutcome::Inactive;
         }
         if let Err(outcome) = persist() {
             return outcome;
         }
         // Host operations may dispatch shutdown or cancellation before they return.
-        if !self.can_save_rule(&intent) {
+        if !self.can_save_rule(intent) {
             return RuleSaveOutcome::Inactive;
         }
         if matches!(intent, RuleSaveIntent::Subcommands) {
@@ -264,7 +268,7 @@ impl PromptInteraction {
         }
     }
 
-    fn can_save_rule(&self, intent: &RuleSaveIntent) -> bool {
+    fn can_save_rule(&self, intent: RuleSaveIntent) -> bool {
         if !self.is_open() {
             return false;
         }
@@ -326,16 +330,20 @@ impl PromptInteraction {
     }
 
     #[napi]
-    pub fn select_subcommand(&self, input: String) -> bool {
+    pub fn select_subcommand(&self, input: JsString) -> napi::Result<bool> {
+        Ok(self.select_subcommand_text(input.into_utf8()?.as_str()?))
+    }
+
+    pub(super) fn select_subcommand_text(&self, input: &str) -> bool {
         let mut selection = self.state.subcommands.lock();
         if !self.is_open() || !selection.open {
             return false;
         }
-        if matches!(input.as_str(), "a" | "A") {
+        if matches!(input, "a" | "A") {
             selection.selected.fill(true);
             return true;
         }
-        let Some(index) = parse_selection_index(&input) else {
+        let Some(index) = parse_selection_index(input) else {
             return false;
         };
         let Some(selected) = selection.selected.get_mut(index) else {
@@ -396,9 +404,9 @@ impl PromptInteraction {
     #[napi]
     pub fn present_custom(
         &self,
-        env: &napi::Env,
+        env: Env,
         ui: Object,
-        setup: Function<
+        setup: FunctionRef<
             FnArgs<(
                 Unknown<'static>,
                 Unknown<'static>,
@@ -407,7 +415,7 @@ impl PromptInteraction {
             )>,
             Object<'static>,
         >,
-        cancelled: Function<(), bool>,
+        cancelled: FunctionRef<(), bool>,
     ) -> napi::Result<PromiseRaw<'static, Unknown<'static>>> {
         super::presenter::present(env, self.clone(), ui, setup, cancelled)
     }
@@ -591,17 +599,17 @@ mod tests {
         assert!(!PromptInteraction::new(0).open_subcommands());
         let prompt = PromptInteraction::new(3);
         assert!(prompt.open_subcommands());
-        assert!(!prompt.select_subcommand("0".to_owned()));
-        assert!(!prompt.select_subcommand("4".to_owned()));
-        assert!(prompt.select_subcommand("2".to_owned()));
+        assert!(!prompt.select_subcommand_text("0"));
+        assert!(!prompt.select_subcommand_text("4"));
+        assert!(prompt.select_subcommand_text("2"));
         prompt.close_subcommands();
-        assert!(!prompt.select_subcommand("1".to_owned()));
+        assert!(!prompt.select_subcommand_text("1"));
         assert!(prompt.open_subcommands());
         assert_eq!(prompt.selected_subcommand_indices(), [0, 2]);
-        assert!(prompt.select_subcommand("A".to_owned()));
+        assert!(prompt.select_subcommand_text("A"));
         assert_eq!(prompt.selected_subcommand_indices(), [0, 1, 2]);
         assert!(prompt.take_settlement());
-        assert!(!prompt.select_subcommand("3".to_owned()));
+        assert!(!prompt.select_subcommand_text("3"));
     }
 
     #[test]

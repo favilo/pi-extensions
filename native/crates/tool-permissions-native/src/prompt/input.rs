@@ -4,17 +4,46 @@ use napi_derive::napi;
 
 use super::interaction::{PromptInteraction, SteeringEditorMode, SteeringNavigation};
 
-#[napi(object)]
-pub struct PromptKeys {
-    pub expand: bool,
-    pub tab: bool,
-    pub escape: bool,
-    pub approve: bool,
-    pub deny: bool,
-    pub save_user: bool,
-    pub save_project: bool,
-    pub edit_rule: bool,
-    pub subcommands: bool,
+#[derive(Clone, Copy)]
+struct PromptKeys(u16);
+
+#[derive(Clone, Copy)]
+enum Key {
+    Expand,
+    Tab,
+    Escape,
+    Approve,
+    Deny,
+    SaveUser,
+    SaveProject,
+    EditRule,
+    Subcommands,
+}
+
+impl PromptKeys {
+    fn decode(value: &Object) -> Result<Self> {
+        let mut keys = 0;
+        for (key, property) in [
+            (Key::Expand, "expand"),
+            (Key::Tab, "tab"),
+            (Key::Escape, "escape"),
+            (Key::Approve, "approve"),
+            (Key::Deny, "deny"),
+            (Key::SaveUser, "saveUser"),
+            (Key::SaveProject, "saveProject"),
+            (Key::EditRule, "editRule"),
+            (Key::Subcommands, "subcommands"),
+        ] {
+            if value.get_named_property::<bool>(property)? {
+                keys |= 1 << key as u16;
+            }
+        }
+        Ok(Self(keys))
+    }
+
+    fn pressed(self, key: Key) -> bool {
+        self.0 & (1 << key as u16) != 0
+    }
 }
 
 #[napi(string_enum = "snake_case")]
@@ -37,7 +66,7 @@ pub enum PromptInputAction {
 type Dispatch = FnArgs<(PromptInputAction, String, bool)>;
 
 struct InputHost {
-    decode: FunctionRef<String, PromptKeys>,
+    decode: FunctionRef<String, Object<'static>>,
     editor_mode: FunctionRef<(), SteeringEditorMode>,
     cancelled: FunctionRef<(), bool>,
     dispatch: FunctionRef<Dispatch, ()>,
@@ -47,7 +76,7 @@ impl InputHost {
     fn from_host(host: &Object) -> Result<Self> {
         Ok(Self {
             decode: host
-                .get_named_property::<Function<String, PromptKeys>>("decode")?
+                .get_named_property::<Function<String, Object<'static>>>("decode")?
                 .create_ref()?,
             editor_mode: host
                 .get_named_property::<Function<(), SteeringEditorMode>>("editorMode")?
@@ -61,8 +90,8 @@ impl InputHost {
         })
     }
 
-    fn active(&self, env: &Env, interaction: &PromptInteraction) -> Result<bool> {
-        Ok(interaction.is_open() && !self.cancelled.borrow_back(env)?.call(())?)
+    fn active(&self, env: Env, interaction: &PromptInteraction) -> Result<bool> {
+        Ok(interaction.is_open() && !self.cancelled.borrow_back(&env)?.call(())?)
     }
 }
 
@@ -73,18 +102,21 @@ pub(crate) fn create<'env>(
 ) -> Result<Function<'env, String, ()>> {
     let host = InputHost::from_host(host)?;
     env.create_function_from_closure("handlePermissionPromptInput", move |ctx| {
-        if !host.active(ctx.env, &interaction)? {
+        if !host.active(*ctx.env, &interaction)? {
             return Ok(());
         }
         let data: String = ctx.get(0)?;
-        let keys = host.decode.borrow_back(ctx.env)?.call(data.clone())?;
-        if !host.active(ctx.env, &interaction)? {
+        let keys = PromptKeys::decode(&host.decode.borrow_back(ctx.env)?.call(data.clone())?)?;
+        if !host.active(*ctx.env, &interaction)? {
             return Ok(());
         }
-        let submits_steering = keys.approve || keys.deny || keys.save_user || keys.save_project;
-        let mode = if !keys.expand && !submits_steering && interaction.is_steering() {
+        let submits_steering = keys.pressed(Key::Approve)
+            || keys.pressed(Key::Deny)
+            || keys.pressed(Key::SaveUser)
+            || keys.pressed(Key::SaveProject);
+        let mode = if !keys.pressed(Key::Expand) && !submits_steering && interaction.is_steering() {
             let mode = host.editor_mode.borrow_back(ctx.env)?.call(())?;
-            if !host.active(ctx.env, &interaction)? {
+            if !host.active(*ctx.env, &interaction)? {
                 return Ok(());
             }
             mode
@@ -96,7 +128,7 @@ pub(crate) fn create<'env>(
                 .this::<Object>()?
                 .get_named_property::<bool>("focused")
                 .unwrap_or(false);
-            if !host.active(ctx.env, &interaction)? {
+            if !host.active(*ctx.env, &interaction)? {
                 return Ok(());
             }
             host.dispatch
@@ -114,7 +146,7 @@ fn route(
     mode: SteeringEditorMode,
 ) -> Option<PromptInputAction> {
     use PromptInputAction as Action;
-    if keys.expand {
+    if keys.pressed(Key::Expand) {
         interaction.toggle_preview();
         return Some(Action::Redraw);
     }
@@ -122,12 +154,12 @@ fn route(
         return Some(route_steering(interaction, keys, mode));
     }
     if interaction.subcommands_open() {
-        if keys.escape {
+        if keys.pressed(Key::Escape) {
             interaction.close_subcommands();
-        } else if !interaction.select_subcommand(input.to_owned()) {
-            return if keys.save_user {
+        } else if !interaction.select_subcommand_text(input) {
+            return if keys.pressed(Key::SaveUser) {
                 Some(Action::SaveSubcommandsUser)
-            } else if keys.save_project {
+            } else if keys.pressed(Key::SaveProject) {
                 Some(Action::SaveSubcommandsProject)
             } else {
                 None
@@ -135,20 +167,20 @@ fn route(
         }
         return Some(Action::Redraw);
     }
-    Some(if keys.tab {
+    Some(if keys.pressed(Key::Tab) {
         interaction.navigate_steering(SteeringNavigation::Tab, mode);
         Action::Redraw
-    } else if keys.approve {
+    } else if keys.pressed(Key::Approve) {
         Action::Allow
-    } else if keys.subcommands && interaction.open_subcommands() {
+    } else if keys.pressed(Key::Subcommands) && interaction.open_subcommands() {
         Action::Redraw
-    } else if keys.save_user {
+    } else if keys.pressed(Key::SaveUser) {
         Action::SaveUser
-    } else if keys.save_project {
+    } else if keys.pressed(Key::SaveProject) {
         Action::SaveProject
-    } else if keys.edit_rule {
+    } else if keys.pressed(Key::EditRule) {
         return interaction.begin_rule_edit().then_some(Action::EditRule);
-    } else if keys.deny {
+    } else if keys.pressed(Key::Deny) {
         Action::Deny
     } else {
         Action::Redraw
@@ -161,21 +193,21 @@ fn route_steering(
     mode: SteeringEditorMode,
 ) -> PromptInputAction {
     use PromptInputAction as Action;
-    if keys.approve {
+    if keys.pressed(Key::Approve) {
         return Action::SteerAllow;
     }
-    if keys.save_user {
+    if keys.pressed(Key::SaveUser) {
         return Action::SteerSaveUser;
     }
-    if keys.save_project {
+    if keys.pressed(Key::SaveProject) {
         return Action::SteerSaveProject;
     }
-    if keys.deny {
+    if keys.pressed(Key::Deny) {
         return Action::SteerDeny;
     }
-    let key = if keys.escape {
+    let key = if keys.pressed(Key::Escape) {
         SteeringNavigation::Escape
-    } else if keys.tab {
+    } else if keys.pressed(Key::Tab) {
         SteeringNavigation::Tab
     } else {
         SteeringNavigation::Input

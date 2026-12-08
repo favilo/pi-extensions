@@ -31,7 +31,7 @@ pub(crate) fn register(
                     return PromiseRaw::resolve(ctx.env, ());
                 };
                 let result = open_editor(
-                    ctx.env,
+                    *ctx.env,
                     &context,
                     &args,
                     &ui,
@@ -51,12 +51,12 @@ pub(crate) fn register(
     scoped_pi.register_command(
         "permissions",
         "Edit user or local tool permissions",
-        handler,
+        &handler,
     )
 }
 
 fn open_editor(
-    env: &Env,
+    env: Env,
     context: &Object,
     args: &str,
     ui: &Rc<Ui>,
@@ -68,12 +68,12 @@ fn open_editor(
         "" | "user" => (PolicyScope::User, "user"),
         "local" => (PolicyScope::Project, "local"),
         _ => {
-            ui.notify(env, "Usage: /permissions [user|local]", "error")?;
+            ui.notify(&env, "Usage: /permissions [user|local]", "error")?;
             return Ok(None);
         }
     };
     let Some(host) = host else {
-        ui.notify(env, "The permissions editor is unavailable.", "error")?;
+        ui.notify(&env, "The permissions editor is unavailable.", "error")?;
         return Ok(None);
     };
     let cwd: String = context.get_named_property("cwd")?;
@@ -83,7 +83,7 @@ fn open_editor(
     let editor = Rc::clone(&host.editor);
     if context.get_named_property::<String>("mode").ok().as_deref() != Some("tui") {
         ui.notify(
-            env,
+            &env,
             "The permissions editor is only available in interactive TUI mode.",
             "error",
         )?;
@@ -156,7 +156,7 @@ fn open_editor(
                 )?;
             Ok(component)
         })?;
-    let promise = ui.custom_factory(env, factory)?;
+    let promise = ui.custom_factory(&env, factory)?;
     let ui = Rc::clone(ui);
     Ok(Some(promise.catch(
         move |settled: napi::bindgen_prelude::CallbackContext<Unknown>| {
@@ -165,17 +165,17 @@ fn open_editor(
     )?))
 }
 
-fn prepare_policy_file(env: &Env, node: &NodeHost, path: &str) -> Result<()> {
+fn prepare_policy_file(env: Env, node: &NodeHost, path: &str) -> Result<()> {
     let fs = node.file_system();
-    let parent = fs.dirname(env, path)?;
-    fs.mkdir(env, &parent, true)?;
-    fs.append_file(env, path, "")
+    let parent = fs.dirname(&env, path)?;
+    fs.mkdir(&env, &parent, true)?;
+    fs.append_file(&env, path, "")
 }
 
 fn rejection_message(value: &Unknown) -> String {
     value
         .coerce_to_string()
-        .and_then(|text| text.into_utf8())
-        .and_then(|text| text.into_owned())
+        .and_then(napi::JsString::into_utf8)
+        .and_then(napi::JsStringUtf8::into_owned)
         .unwrap_or_else(|_| "The permissions editor failed.".to_owned())
 }

@@ -61,7 +61,7 @@ struct PreparedSave {
 
 pub(crate) fn save(
     request: RuleSaveRequest,
-    env: &Env,
+    env: Env,
     fs: &NodeFileSystem,
 ) -> Result<RuleSaveResponse, RuleSaveError> {
     if request.version != CONTRACT_VERSION || request.operation != "rule_save" {
@@ -87,7 +87,7 @@ pub(crate) fn save(
 }
 
 pub(crate) fn persist(
-    env: &Env,
+    env: Env,
     fs: &NodeFileSystem,
     destination: &str,
     tool: &str,
@@ -99,7 +99,7 @@ pub(crate) fn persist(
     let tool = PermissionTool::parse(tool)?;
     let rule = AllowRule::parse(rule_json)?;
     let source = fs
-        .read_file_if_exists(env, destination, "utf8")?
+        .read_file_if_exists(&env, destination, "utf8")?
         .unwrap_or_default();
     let contents = apply(PreparedSave {
         tool,
@@ -110,21 +110,21 @@ pub(crate) fn persist(
 }
 
 fn replace_file(
-    env: &Env,
+    env: Env,
     fs: &NodeFileSystem,
     destination: &str,
     contents: &str,
 ) -> napi::Result<()> {
-    let parent = fs.dirname(env, destination)?;
-    fs.mkdir(env, &parent, true)?;
+    let parent = fs.dirname(&env, destination)?;
+    fs.mkdir(&env, &parent, true)?;
     // Create the private temporary directory beside the destination so rename stays on one filesystem.
-    let directory = fs.mkdtemp(env, fs.join(env, parent, ".pi-permission-save-")?)?;
+    let directory = fs.mkdtemp(&env, fs.join(&env, parent, ".pi-permission-save-")?)?;
     let replaced = (|| {
-        let temporary = fs.join(env, directory.clone(), "permissions.toml")?;
-        fs.write_file(env, &temporary, contents)?;
-        fs.rename(env, &temporary, destination)
+        let temporary = fs.join(&env, directory.clone(), "permissions.toml")?;
+        fs.write_file(&env, &temporary, contents)?;
+        fs.rename(&env, &temporary, destination)
     })();
-    if let Err(error) = fs.rm(env, &directory, true, true) {
+    if let Err(error) = fs.rm(&env, &directory, true, true) {
         eprintln!(
             "Could not remove temporary permission directory: {}",
             error.reason
@@ -213,7 +213,7 @@ impl PermissionsFile {
         Ok(())
     }
 
-    fn to_toml(self) -> Result<String, RuleSaveError> {
+    fn to_toml(&self) -> Result<String, RuleSaveError> {
         Ok(toml::to_string(&self.0)?)
     }
 }

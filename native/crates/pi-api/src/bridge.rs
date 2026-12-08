@@ -3,6 +3,7 @@ use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, JsObjectValue, Object
 use napi::{Env, Error, Result};
 
 /// Whether a source property must exist before `pi.on` is called.
+#[derive(Clone, Copy)]
 pub enum CallbackPresence {
     /// Fail when the property is missing or not a function.
     Required,
@@ -22,18 +23,22 @@ pub struct Bridge<'scope> {
 type EventCallback = FunctionRef<FnArgs<(Unknown<'static>, Unknown<'static>)>, Unknown<'static>>;
 
 impl<'scope> Bridge<'scope> {
-    pub fn new(env: &'scope Env, pi: Pi, source: Option<Object<'scope>>) -> Result<Self> {
-        Ok(Self { env, pi, source })
+    #[must_use]
+    pub fn new(env: &'scope Env, pi: Pi, source: Option<Object<'scope>>) -> Self {
+        Self { env, pi, source }
     }
 
+    #[must_use]
     pub fn env(&self) -> &'scope Env {
         self.env
     }
 
+    #[must_use]
     pub fn pi(&self) -> &Pi {
         &self.pi
     }
 
+    #[must_use]
     pub fn source(&self) -> Option<Object<'scope>> {
         self.source
     }
@@ -43,6 +48,9 @@ impl<'scope> Bridge<'scope> {
     /// Returns whether `pi.on` was called. `before` runs at the start of the
     /// handler when the context argument is an object. The call does not
     /// authorize a tool.
+    ///
+    /// # Errors
+    /// A required callback is missing, or Pi cannot retain or register the handler.
     pub fn forward_on(
         &self,
         event: OnCallback,
@@ -75,7 +83,7 @@ impl<'scope> Bridge<'scope> {
                     let callback = callback.borrow_back(ctx.env)?;
                     callback.call(FnArgs::from((event_value, extension_context)))
                 })?;
-            self.pi.on(self.env, event, handler)?;
+            self.pi.on(self.env, event, &handler)?;
         } else {
             let handler = self
                 .env
@@ -85,7 +93,7 @@ impl<'scope> Bridge<'scope> {
                     }
                     Ok(())
                 })?;
-            self.pi.on(self.env, event, handler)?;
+            self.pi.on(self.env, event, &handler)?;
         }
         Ok(true)
     }

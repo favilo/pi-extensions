@@ -1,7 +1,42 @@
 use crate::CONTRACT_VERSION;
 use crate::contract::{NativeOperation, PathTrustRequest, PathTrustResponse, PermissionDecision};
 use ignore::gitignore::GitignoreBuilder;
-use pi_api::PathHost;
+use napi::Env;
+use pi_api::{NodeFileSystem, NodePathHost, PathHost, ProjectConfig};
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct ScopedPathError(String);
+
+pub(crate) fn evaluate_in_session(
+    env: Env,
+    fs: &NodeFileSystem,
+    project: &ProjectConfig,
+    tool: &str,
+    cwd: &str,
+    requested: &str,
+) -> Result<PathTrustResponse, ScopedPathError> {
+    let trust_path = project
+        .trust_entry(&env, cwd)
+        .ok()
+        .flatten()
+        .filter(|entry| entry.decision)
+        .map(|entry| entry.path);
+    evaluate(
+        PathTrustRequest {
+            version: CONTRACT_VERSION,
+            operation: "path_trust".into(),
+            nonce: "registered-tool-path".into(),
+            tool: tool.into(),
+            requested_path: requested.into(),
+            cwd: cwd.into(),
+            trust_decision: trust_path.is_some(),
+            trust_path,
+        },
+        &NodePathHost::new(&env, fs),
+    )
+    .map_err(ScopedPathError)
+}
 
 pub fn evaluate(
     request: PathTrustRequest,
@@ -30,7 +65,7 @@ pub fn evaluate(
         cwd,
         trust_eligible: project.eligible,
         aiignore_match,
-        project_matched: project.matched,
+        project_matched: Some(project.matched),
         decision,
         diagnostic,
     })
@@ -109,7 +144,7 @@ fn project_decision(
             continue;
         }
         match crate::policy::decision_for_tool_path(&request.tool, &source, path) {
-            Ok(PermissionDecision::Ask) => continue,
+            Ok(PermissionDecision::Ask) => {}
             Ok(decision) => {
                 return Ok(ProjectTrust {
                     eligible: true,
@@ -320,9 +355,7 @@ mod tests {
         }
 
         fn is_dir(&self, path: &str) -> bool {
-            fs::metadata(path)
-                .map(|metadata| metadata.is_dir())
-                .unwrap_or(false)
+            fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
         }
     }
 
@@ -475,7 +508,7 @@ mod tests {
 
         assert!(matches!(response.decision, PermissionDecision::Allow));
         assert!(response.diagnostic.is_none());
-        assert!(!response.project_matched);
+        assert_eq!(response.project_matched, Some(false));
         let _ = fs::remove_dir_all(cwd);
     }
 
@@ -560,7 +593,7 @@ mod tests {
         let response = evaluate(request, &FsHost).unwrap();
 
         assert!(matches!(response.decision, PermissionDecision::Ask));
-        assert!(!response.project_matched);
+        assert_eq!(response.project_matched, Some(false));
         let diagnostic = response.diagnostic.unwrap_or_default();
         assert!(diagnostic.contains("could not be read"));
         let _ = fs::remove_dir_all(root);

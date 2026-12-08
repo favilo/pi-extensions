@@ -9,6 +9,8 @@ pub struct ExternalEditor {
 }
 
 impl ExternalEditor {
+    /// # Errors
+    /// The host cannot bind the external editor callback.
     pub fn new(capabilities: &Object) -> Result<Self> {
         let launch: Function<FnArgs<(Unknown<'static>, String)>, PromiseRaw<'static, bool>> =
             capabilities.get_named_property("launchExternalEditor")?;
@@ -17,6 +19,8 @@ impl ExternalEditor {
         })
     }
 
+    /// # Errors
+    /// The host cannot invoke the editor launcher or return a promise.
     pub fn launch(
         &self,
         env: &Env,

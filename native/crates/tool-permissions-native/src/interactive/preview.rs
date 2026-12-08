@@ -233,6 +233,6 @@ pub(crate) fn register(
             component.set_named_property("invalidate", invalidate)?;
             Ok(Either::A(component))
         })?;
-    pi.register_entry_renderer(env, "permission-preview", renderer)?;
+    pi.register_entry_renderer(env, "permission-preview", &renderer)?;
     Ok(Some(reviews))
 }

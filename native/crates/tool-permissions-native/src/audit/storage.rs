@@ -28,8 +28,19 @@ pub(crate) enum AuditStorageError {
     Write(napi::Error),
 }
 
+pub(crate) fn append_permission_record(env: Env, node: &NodeHost, mut line: serde_json::Value) {
+    let Some(record) = line.as_object_mut() else {
+        return;
+    };
+    let (Ok(now), Ok(home)) = (node.time().now_iso(env), node.environment().homedir(env)) else {
+        return;
+    };
+    record.insert("time".into(), now.as_str().into());
+    let _ = append(env, node, &home, &now, &line.to_string());
+}
+
 pub(crate) fn append(
-    env: &Env,
+    env: Env,
     node: &NodeHost,
     home: &str,
     now: &str,
@@ -42,17 +53,17 @@ pub(crate) fn append(
         .to_string();
     let fs = node.file_system();
     let directory = fs.join(
-        env,
-        fs.join(env, home.to_owned(), ".pi")?,
+        &env,
+        fs.join(&env, home.to_owned(), ".pi")?,
         "tool-permissions",
     )?;
-    let legacy_directory = fs.join(env, fs.join(env, home.to_owned(), ".config")?, "pi")?;
+    let legacy_directory = fs.join(&env, fs.join(&env, home.to_owned(), ".config")?, "pi")?;
     let target_name = format!("audit-{date}.log");
     let storage = AuditStorage {
-        env,
+        env: &env,
         node,
-        target: fs.join(env, directory.clone(), &target_name)?,
-        legacy: fs.join(env, legacy_directory, CURRENT_LOG)?,
+        target: fs.join(&env, directory.clone(), &target_name)?,
+        legacy: fs.join(&env, legacy_directory, CURRENT_LOG)?,
         directory,
         target_name,
         date: &date,
@@ -140,7 +151,7 @@ impl AuditStorage<'_> {
     fn prune_expired(&self) -> Result<()> {
         let fs = self.node.file_system();
         let time = self.node.time();
-        let today = time.parse_iso(self.env, &format!("{}T00:00:00.000Z", self.date))?;
+        let today = time.parse_iso(*self.env, &format!("{}T00:00:00.000Z", self.date))?;
         for name in fs.readdir(self.env, &self.directory)? {
             let Some(date) = name
                 .strip_prefix("audit-")
@@ -151,7 +162,7 @@ impl AuditStorage<'_> {
             if !is_date(date) {
                 continue;
             }
-            let date = time.parse_iso(self.env, &format!("{date}T00:00:00.000Z"))?;
+            let date = time.parse_iso(*self.env, &format!("{date}T00:00:00.000Z"))?;
             if ((today - date) / MILLIS_PER_DAY).floor() > RETENTION_DAYS {
                 fs.unlink(self.env, &fs.join(self.env, self.directory.clone(), &name)?)?;
             }

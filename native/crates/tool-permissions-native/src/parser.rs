@@ -224,23 +224,39 @@ fn redirect_has_process_substitution(redirect: &bash_ast::ast::Redirect) -> bool
     matches!(redirect, bash_ast::ast::Redirect::File(file) if file_has_process_substitution(file))
 }
 
-fn simple_redirect_end(redirect: &SimpleRedirect) -> i64 {
+fn simple_redirect_end(redirect: &SimpleRedirect) -> usize {
     match redirect {
-        SimpleRedirect::File(v) => v.span.byte_end as i64,
-        SimpleRedirect::Herestring(v) => v.span.byte_end as i64,
+        SimpleRedirect::File(v) => v.span.byte_end,
+        SimpleRedirect::Herestring(v) => v.span.byte_end,
     }
 }
 
-fn redirect_end(redirect: &Redirect) -> i64 {
+fn redirect_end(redirect: &Redirect) -> usize {
     match redirect {
-        Redirect::File(v) => v.span.byte_end as i64,
-        Redirect::Herestring(v) => v.span.byte_end as i64,
+        Redirect::File(v) => v.span.byte_end,
+        Redirect::Herestring(v) => v.span.byte_end,
         Redirect::Heredoc(v) => v
             .start
             .as_ref()
-            .map(|start| start.span.byte_end as i64)
-            .unwrap_or(v.span.byte_start as i64),
+            .map_or(v.span.byte_start, |start| start.span.byte_end),
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("command byte offset exceeds the native contract range")]
+struct OffsetOverflow;
+
+fn byte_offset(value: usize) -> Result<i64, OffsetOverflow> {
+    i64::try_from(value).map_err(|_| OffsetOverflow)
+}
+
+fn shift_offsets(commands: &mut [ParsedSubcommand], offset: usize) -> Result<(), OffsetOverflow> {
+    let offset = byte_offset(offset)?;
+    for command in commands {
+        command.start = command.start.checked_add(offset).ok_or(OffsetOverflow)?;
+        command.end = command.end.checked_add(offset).ok_or(OffsetOverflow)?;
+    }
+    Ok(())
 }
 
 fn parse_subcommands(command: &str) -> Result<Vec<ParsedSubcommand>, (String, String)> {
@@ -256,10 +272,8 @@ fn parse_subcommands(command: &str) -> Result<Vec<ParsedSubcommand>, (String, St
         .iter()
         .try_for_each(|s| walk(s, trimmed, &mut subcommands))
         .map_err(|detail| ("unsupported_syntax".into(), detail))?;
-    for command in &mut subcommands {
-        command.start += offset as i64;
-        command.end += offset as i64;
-    }
+    shift_offsets(&mut subcommands, offset)
+        .map_err(|error| ("unsupported_syntax".into(), error.to_string()))?;
     if subcommands.is_empty() {
         Err(("parse_error".into(), "no subcommands found".into()))
     } else {
@@ -358,10 +372,7 @@ fn walk_command(
 
     if let Some((payload, payload_start)) = maybe_shell_c_payload(&name, &args) {
         let mut inner = parse_subcommands(&payload).map_err(|(_, detail)| detail)?;
-        for command in &mut inner {
-            command.start += payload_start as i64;
-            command.end += payload_start as i64;
-        }
+        shift_offsets(&mut inner, payload_start).map_err(|error| error.to_string())?;
         output.extend(inner);
         return Ok(None);
     }
@@ -377,14 +388,16 @@ fn walk_command(
             .chain(args.iter().cloned())
             .collect::<Vec<_>>()
             .join(" "),
-        start: span.byte_start as i64,
-        end: span.byte_end as i64,
+        start: byte_offset(span.byte_start).map_err(|error| error.to_string())?,
+        end: byte_offset(span.byte_end).map_err(|error| error.to_string())?,
         command: name,
         args,
     });
     if let Some(subcommand) = output.get_mut(index) {
         for redirect in &command.redirects {
-            subcommand.end = subcommand.end.max(simple_redirect_end(redirect));
+            let end =
+                byte_offset(simple_redirect_end(redirect)).map_err(|error| error.to_string())?;
+            subcommand.end = subcommand.end.max(end);
         }
     }
     nested
@@ -401,8 +414,7 @@ fn walk_declaration(
     let keyword_end = declaration
         .parts
         .first()
-        .map(declaration_part_start)
-        .unwrap_or(declaration.span.byte_end);
+        .map_or(declaration.span.byte_end, declaration_part_start);
     let keyword = source_slice(source, declaration.span.byte_start, keyword_end)
         .trim()
         .to_owned();
@@ -417,8 +429,8 @@ fn walk_declaration(
             .chain(args.iter().cloned())
             .collect::<Vec<_>>()
             .join(" "),
-        start: declaration.span.byte_start as i64,
-        end: declaration.span.byte_end as i64,
+        start: byte_offset(declaration.span.byte_start).map_err(|error| error.to_string())?,
+        end: byte_offset(declaration.span.byte_end).map_err(|error| error.to_string())?,
         command: keyword,
         args,
     });
@@ -455,11 +467,13 @@ fn walk(
             }
             match v.body.as_deref() {
                 Some(Statement::Command(command)) => {
-                    if let Some(index) = walk_command(command, source, output)? {
-                        if let Some(command) = output.get_mut(index) {
-                            for redirect in &v.redirects {
-                                command.end = command.end.max(redirect_end(redirect));
-                            }
+                    if let Some(index) = walk_command(command, source, output)?
+                        && let Some(command) = output.get_mut(index)
+                    {
+                        for redirect in &v.redirects {
+                            let end = byte_offset(redirect_end(redirect))
+                                .map_err(|error| error.to_string())?;
+                            command.end = command.end.max(end);
                         }
                     }
                     Ok(())

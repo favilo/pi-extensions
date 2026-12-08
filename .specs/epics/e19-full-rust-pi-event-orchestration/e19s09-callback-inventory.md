@@ -4,9 +4,10 @@ This inventory covers the production registration bridge and the callback argume
 
 | Capability | Current Rust consumer | Classification | Destination |
 | --- | --- | --- | --- |
-| `authorizeToolCall` | `registration::register_tool_call` | Temporary policy and orchestration | Move authorization into Rust; remove callback. |
+| `authorizeToolCall` | `registration::register_tool_call` | Temporary policy and orchestration | Rust handles ordinary `subagent_result` lookups and export decisions, warnings, and reviews. `read`, `grep`, `find`, and `ls` share native path authorization and the `permissions.read` policy. Rust retains each tool's identity in warnings, reviews, and audits. The compatibility decoder preserves legacy date-as-table behavior, rule-key normalization, and ECMAScript argument lookup through `pi_api::JsRegExp`; read-family prechecks stay native when field order cannot change the outcome. Canonical drive-letter paths outside a trusted project scope use Node's `relative`. Confirm-only contexts with session identity use the native queue even without an RPC mode label. UNC paths and trusted non-POSIX containment are deferred. Those paths, contexts without the required UI or session information, unresolved TOML parser differences, order-dependent mixed-field rules, and other tools still use the transitional handler. |
+| `presentPermissionReview` | `tool_call::export_tui` | Temporary shared TUI presentation adapter | Renders and queues a read or write review or warning whose content came from Rust. Rust validates and audits the outcome. Remove when the remaining shared prompt orchestration moves to Rust. |
 | `handleToolResult` (removed) | Formerly the registration result handler | Temporary permission-result state | Rust leaves ordinary results unchanged and consumes invocation-bound steering once. |
-| `recordSteering` / `discardSteering` | Rust injects these into the bridge for the TypeScript authorization handler | Temporary reverse policy bridge | Remove with `authorizeToolCall`; Rust retains the state directly. |
+| `recordSteering` / `discardSteering` | Rust injects these into the bridge for the TypeScript authorization handler | Temporary reverse policy bridge | Remove after both `authorizeToolCall` and the shared TUI presentation adapter stop writing steering through the reverse bridge. |
 | `permissionPreviewSummary` (removed) | Formerly the preview renderer | Preview visibility and state | `interactive::preview` reads the specific Rust review for the Pi invocation. |
 | `drawPermissionPreviewText` (removed) | Formerly the preview renderer | Pi/TUI drawing | Use `ScopedPi::text_renderer` for generic styled text drawing only. |
 | `trackPermissionPreview` | Rust injects this into the temporary authorization bridge | Temporary reverse adapter | Associates a Pi tool-call ID with a Rust review; remove when Rust builds the full tool-call prompt. Parent-side prompts look up their scoped Rust session registry. |
@@ -15,6 +16,8 @@ This inventory covers the production registration bridge and the callback argume
 | `resolvePermissionEditorTarget` (removed) | Formerly the external editor adapter | Temporary policy/path-trust decision | `interactive::editor` now parses scope, resolves the target, and checks trust. |
 | `preparePermissionsFile` (removed) | Formerly the external editor adapter | Generic host filesystem operation | Rust orchestrates `fileSystem.dirname`, `mkdir`, and `appendFile`. |
 | `handleSessionStart` (removed) | none | Obsolete declaration | Lifecycle is registered by Rust. |
+
+The [deferred regex dialect decision](../../LATER.md#revisit-the-permission-policy-regex-dialect) is separate from the callback migration.
 
 ## Standalone WASM callback arguments
 
@@ -35,7 +38,7 @@ This inventory covers the production registration bridge and the callback argume
 
 - `environment`: `get`, `homedir`.
 - `time`: `nowIso`, `parseIso`.
-- `fileSystem`: `dirname`, `join`, `tmpdir`, `mkdtemp`, `mkdir`, `appendFile`, `exists`, `link`, `readFile`, `readFileIfExists`, `writeFile`, `realpath`, `lstat`, `isDirectory`, `readdir`, `readlink`, `rename`, `rm`, `symlink`, and `unlink`.
+- `fileSystem`: `dirname`, `join`, `relative`, `tmpdir`, `mkdtemp`, `mkdir`, `appendFile`, `exists`, `link`, `readFile`, `readFileIfExists`, `writeFile`, `realpath`, `lstat`, `isDirectory`, `readdir`, `readlink`, `rename`, `rm`, `symlink`, and `unlink`.
 
 `createPrivateTempDir` and startup `appendAuditLine` have been removed. Rust owns the startup debug destination and audit storage policy. The legacy TypeScript debug writer reads the announced destination via a temporary read-only WASM export.
 

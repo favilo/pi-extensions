@@ -7,18 +7,23 @@ use napi::Env;
 
 /// Host operations a WASM path check may request.
 pub trait PathHost {
+    /// # Errors
+    /// The host cannot resolve the path.
     fn realpath(&self, path: &str) -> Result<String, String>;
+    /// # Errors
+    /// The host cannot open or read the file as text.
     fn read_to_string(&self, path: &str) -> Result<String, String>;
     fn is_dir(&self, path: &str) -> bool;
 }
 
-/// Exposes the filesystem operations path checks need from the shared NodeHost.
+/// Exposes the filesystem operations path checks need from the shared `NodeHost`.
 pub struct NodePathHost<'a> {
     env: &'a Env,
     file_system: &'a NodeFileSystem,
 }
 
 impl<'a> NodePathHost<'a> {
+    #[must_use]
     pub fn new(env: &'a Env, file_system: &'a NodeFileSystem) -> Self {
         Self { env, file_system }
     }

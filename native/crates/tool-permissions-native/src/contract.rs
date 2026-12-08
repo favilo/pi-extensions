@@ -181,7 +181,7 @@ pub struct PathTrustResponse {
     #[napi(js_name = "aiignoreMatch")]
     pub aiignore_match: bool,
     #[napi(js_name = "projectMatched")]
-    pub project_matched: bool,
+    pub project_matched: Option<bool>,
     pub decision: PermissionDecision,
     pub diagnostic: Option<String>,
 }

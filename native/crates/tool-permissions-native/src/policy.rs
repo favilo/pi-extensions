@@ -1,69 +1,176 @@
+mod compatibility;
+
 use crate::contract::{
     EvaluateRequest, EvaluateResponse, NativeOperation, PermissionDecision,
     PermissionEvaluationRequest, PermissionOrchestrationRequest, PermissionOrchestrationResponse,
     PolicyPermission, PolicyRequest, PolicyResponse,
 };
+use compatibility::LegacyInput;
+use napi::{Env, bindgen_prelude::Object};
+use pi_api::JsRegExp;
 use regex::Regex;
-use std::collections::HashMap;
-use toml::Value;
+use std::{borrow::Cow, collections::HashMap};
+use toml::{Value, map::Map};
 
 pub fn parse(request: PolicyRequest) -> PolicyResponse {
     match decode(&request.source) {
         Ok(permissions) => response(request.nonce, true, "", "", permissions),
-        Err(detail) => response(request.nonce, false, "parse_error", &detail, HashMap::new()),
+        Err(detail) => response(
+            request.nonce,
+            false,
+            "parse_error",
+            &detail.to_string(),
+            HashMap::new(),
+        ),
     }
 }
 
-fn decode(source: &str) -> Result<HashMap<String, PolicyPermission>, String> {
-    let root: Value = toml::from_str(source).map_err(|error| error.to_string())?;
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PolicyDecodeError {
+    #[error(transparent)]
+    Toml(#[from] toml::de::Error),
+    #[error(transparent)]
+    Shape(#[from] PolicyShapeError),
+    #[error("{field} invalid regular expression: {source}")]
+    Pattern { field: String, source: PatternError },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PolicyShapeError {
+    #[error("{field} must be a table")]
+    Table { field: String, found: NonTableValue },
+    #[error("{field} must be an array")]
+    RuleList { field: String },
+    #[error("{field} must contain string patterns")]
+    RulePattern { field: String },
+}
+
+#[derive(Debug)]
+pub(crate) enum NonTableValue {
+    DateTime,
+    Other,
+}
+
+impl PolicyShapeError {
+    fn expected_table(field: String, actual: &Value) -> Self {
+        let found = if actual.is_datetime() {
+            NonTableValue::DateTime
+        } else {
+            NonTableValue::Other
+        };
+        Self::Table { field, found }
+    }
+
+    fn legacy_rejects(&self) -> bool {
+        // The legacy TOML reader represents dates as JS objects, which its
+        // table check can accept. Don't issue a warning that would override it.
+        !matches!(
+            self,
+            Self::Table {
+                found: NonTableValue::DateTime,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PatternError {
+    #[error(transparent)]
+    Rust(#[from] regex::Error),
+    #[error(transparent)]
+    JavaScript(#[from] napi::Error),
+}
+
+#[derive(Clone, Copy)]
+enum DecodeMode {
+    Strict,
+    Legacy,
+}
+
+fn decode(source: &str) -> Result<HashMap<String, PolicyPermission>, PolicyDecodeError> {
+    decode_with_patterns(source, DecodeMode::Strict, |pattern| {
+        Ok(Regex::new(pattern).map(|_| ())?)
+    })
+}
+
+fn policy_table(
+    value: &Value,
+    mode: DecodeMode,
+    field: impl FnOnce() -> String,
+) -> Result<Cow<'_, Map<String, Value>>, PolicyShapeError> {
+    if let Some(table) = value.as_table() {
+        return Ok(Cow::Borrowed(table));
+    }
+    if matches!(mode, DecodeMode::Legacy) && value.is_datetime() {
+        // The legacy decoder sees a Date object with no enumerable fields.
+        return Ok(Cow::Owned(Map::new()));
+    }
+    Err(PolicyShapeError::expected_table(field(), value))
+}
+
+fn decode_with_patterns(
+    source: &str,
+    mode: DecodeMode,
+    validate: impl Fn(&str) -> Result<(), PatternError>,
+) -> Result<HashMap<String, PolicyPermission>, PolicyDecodeError> {
+    let root: Value = toml::from_str(source)?;
     let Some(table) = root.get("permissions").and_then(Value::as_table) else {
         return Ok(HashMap::new());
     };
     table
         .iter()
         .map(|(tool, value)| {
-            let permission = value
-                .as_table()
-                .ok_or_else(|| format!("permissions.{tool} must be a table"))?;
+            let permission = policy_table(value, mode, || format!("permissions.{tool}"))?;
             Ok((
                 tool.clone(),
                 PolicyPermission {
                     allow: rules(
                         permission.get("allow"),
                         &format!("permissions.{tool}.allow"),
+                        mode,
+                        &validate,
                     )?,
-                    deny: rules(permission.get("deny"), &format!("permissions.{tool}.deny"))?,
+                    deny: rules(
+                        permission.get("deny"),
+                        &format!("permissions.{tool}.deny"),
+                        mode,
+                        &validate,
+                    )?,
                 },
             ))
         })
         .collect()
 }
 
-fn rules(value: Option<&Value>, field: &str) -> Result<Vec<HashMap<String, String>>, String> {
+fn rules(
+    value: Option<&Value>,
+    field: &str,
+    mode: DecodeMode,
+    validate: &impl Fn(&str) -> Result<(), PatternError>,
+) -> Result<Vec<HashMap<String, String>>, PolicyDecodeError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
-    let array = value
-        .as_array()
-        .ok_or_else(|| format!("{field} must be an array"))?;
+    let array = value.as_array().ok_or_else(|| PolicyShapeError::RuleList {
+        field: field.to_owned(),
+    })?;
     array
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let table = item
-                .as_table()
-                .ok_or_else(|| format!("{field}[{index}] must be a table"))?;
+            let table = policy_table(item, mode, || format!("{field}[{index}]"))?;
             table
                 .iter()
                 .map(|(path, value)| {
-                    let pattern = value
-                        .as_str()
-                        .ok_or_else(|| format!("{field}[{index}] must contain string patterns"))?;
-                    if path.is_empty() {
-                        return Err(format!("{field}[{index}] must contain string patterns"));
-                    }
-                    Regex::new(pattern).map_err(|error| {
-                        format!("{field}[{index}] invalid regular expression: {error}")
+                    let pattern = value.as_str().filter(|_| !path.is_empty()).ok_or_else(|| {
+                        PolicyShapeError::RulePattern {
+                            field: format!("{field}[{index}]"),
+                        }
+                    })?;
+                    validate(pattern).map_err(|source| PolicyDecodeError::Pattern {
+                        field: format!("{field}[{index}]"),
+                        source,
                     })?;
                     Ok((path.clone(), pattern.to_owned()))
                 })
@@ -176,7 +283,12 @@ pub fn evaluate(request: EvaluateRequest) -> EvaluateResponse {
     let permissions = match decode(&request.source) {
         Ok(value) => value,
         Err(error) => {
-            return evaluate_response(request.nonce, false, PermissionDecision::Ask, &error);
+            return evaluate_response(
+                request.nonce,
+                false,
+                PermissionDecision::Ask,
+                &error.to_string(),
+            );
         }
     };
     let Some(permission) = permissions.get(&request.tool) else {
@@ -220,11 +332,176 @@ pub(crate) fn decision_for_tool_path(
     source: &str,
     path: &str,
 ) -> Result<PermissionDecision, String> {
-    let permissions = decode(source)?;
+    let permissions = decode(source).map_err(|error| error.to_string())?;
     let Some(permission) = permissions.get(&permission_key_for_tool(tool)) else {
         return Ok(PermissionDecision::Ask);
     };
     permission_decision(permission, &serde_json::json!({ "path": path }))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ScopedPolicyError {
+    #[error(transparent)]
+    Decode(#[from] PolicyDecodeError),
+    #[error("Could not evaluate scoped policy: {0}")]
+    Evaluate(String),
+    #[error(transparent)]
+    Host(#[from] napi::Error),
+    #[error("{0}")]
+    InvalidEcmaPattern(String),
+    #[error("A mixed-field rule requires legacy regex evaluation ordering")]
+    AmbiguousRegexOrder,
+}
+
+impl ScopedPolicyError {
+    pub(crate) fn into_configuration_diagnostic(self) -> Result<String, Self> {
+        match self {
+            Self::InvalidEcmaPattern(reason) => Ok(reason),
+            Self::Decode(PolicyDecodeError::Shape(shape)) if shape.legacy_rejects() => {
+                Ok(shape.to_string())
+            }
+            error => Err(error),
+        }
+    }
+}
+
+pub(crate) fn decision_for_scoped_read(
+    env: Env,
+    source: &str,
+    input: &serde_json::Value,
+    arguments: Object,
+) -> Result<PermissionDecision, ScopedPolicyError> {
+    let mut permissions = match decode(source) {
+        Ok(mut permissions) => {
+            return match scoped_rules(&mut permissions, "read") {
+                Some(permission) => {
+                    permission_decision(permission, input).map_err(ScopedPolicyError::Evaluate)
+                }
+                None => Ok(PermissionDecision::Ask),
+            };
+        }
+        Err(
+            PolicyDecodeError::Pattern { .. }
+            | PolicyDecodeError::Shape(PolicyShapeError::Table {
+                found: NonTableValue::DateTime,
+                ..
+            }),
+        ) => decode_legacy(&JsRegExp::from_env(&env)?, source)?,
+        Err(error) => return Err(error.into()),
+    };
+    let Some(permission) = scoped_rules(&mut permissions, "read") else {
+        return Ok(PermissionDecision::Ask);
+    };
+    match decide_rules(permission, |rule| compatibility_precheck(rule, input)) {
+        Ok(decision) => return Ok(decision),
+        Err(CompatibilityPrecheck::AmbiguousOrder) => {
+            return Err(ScopedPolicyError::AmbiguousRegexOrder);
+        }
+        Err(CompatibilityPrecheck::UseEcmaScript) => {}
+    }
+    let js = JsRegExp::from_env(&env)?;
+    let arguments = LegacyInput::new(&env, arguments)?;
+    Ok(decide_rules(permission, |rule| {
+        arguments.matches_rule(rule, &js)
+    })?)
+}
+
+pub(crate) fn decision_for_scoped_write(
+    env: Env,
+    source: &str,
+    path: &str,
+) -> Result<PermissionDecision, ScopedPolicyError> {
+    let mut permissions = match decode(source) {
+        Ok(permissions) => permissions,
+        Err(
+            PolicyDecodeError::Pattern { .. }
+            | PolicyDecodeError::Shape(PolicyShapeError::Table {
+                found: NonTableValue::DateTime,
+                ..
+            }),
+        ) => {
+            return scoped_write_with_compatibility(env, source, path);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let Some(permission) = scoped_rules(&mut permissions, "write") else {
+        return Ok(PermissionDecision::Ask);
+    };
+    permission_decision(permission, &serde_json::json!({ "path": path }))
+        .map_err(ScopedPolicyError::Evaluate)
+}
+
+fn scoped_write_with_compatibility(
+    env: Env,
+    source: &str,
+    path: &str,
+) -> Result<PermissionDecision, ScopedPolicyError> {
+    let js = JsRegExp::from_env(&env)?;
+    let mut permissions = decode_legacy(&js, source)?;
+    let Some(permission) = scoped_rules(&mut permissions, "write") else {
+        return Ok(PermissionDecision::Ask);
+    };
+    // In a rule combining a missing field with a Rust-incompatible path regex,
+    // the legacy Rust precheck may encounter either first. Leave that case to
+    // the legacy boundary instead of adopting an order-dependent authorization.
+    if permission.allow.iter().chain(&permission.deny).any(|rule| {
+        rule.len() > 1
+            && rule
+                .get("path")
+                .is_some_and(|pattern| Regex::new(pattern).is_err())
+    }) {
+        return Err(ScopedPolicyError::AmbiguousRegexOrder);
+    }
+    // The legacy path retries the Rust evaluator after parsing with ECMAScript validation.
+    if let Ok(decision) = permission_decision(permission, &serde_json::json!({"path": path})) {
+        return Ok(decision);
+    }
+    let input = LegacyInput::write_path(&env, path)?;
+    Ok(decide_rules(permission, |rule| {
+        input.matches_rule(rule, &js)
+    })?)
+}
+
+fn scoped_rules<'a>(
+    permissions: &'a mut HashMap<String, PolicyPermission>,
+    tool: &str,
+) -> Option<&'a PolicyPermission> {
+    let permission = permissions.get_mut(tool)?;
+    for rule in permission.allow.iter_mut().chain(&mut permission.deny) {
+        // The legacy decoder assigned validated strings to plain JS objects. That
+        // setter ignores strings, so this key never became an enumerable rule field.
+        rule.remove("__proto__");
+    }
+    Some(permission)
+}
+
+fn decode_legacy(
+    js: &JsRegExp,
+    source: &str,
+) -> Result<HashMap<String, PolicyPermission>, ScopedPolicyError> {
+    decode_with_patterns(source, DecodeMode::Legacy, |pattern| {
+        Ok(js.validate(pattern)?)
+    })
+    .map_err(classify_compatibility_error)
+}
+
+fn classify_compatibility_error(error: PolicyDecodeError) -> ScopedPolicyError {
+    if let PolicyDecodeError::Pattern {
+        source: PatternError::JavaScript(source),
+        ..
+    } = &error
+    {
+        let reason = source
+            .reason
+            .strip_prefix("SyntaxError: ")
+            .unwrap_or(&source.reason);
+        // N-API exposes the Node exception's message, not its JavaScript class on WASM.
+        // Keep other host errors out of the one-time policy warning flow.
+        if reason.starts_with("Invalid regular expression:") {
+            return ScopedPolicyError::InvalidEcmaPattern(reason.to_owned());
+        }
+    }
+    error.into()
 }
 
 pub(crate) fn permission_key_for_tool(tool_name: &str) -> String {
@@ -239,17 +516,55 @@ fn permission_decision(
     permission: &PolicyPermission,
     input: &serde_json::Value,
 ) -> Result<PermissionDecision, String> {
-    if permission.deny.iter().try_fold(false, |matched, rule| {
-        Ok::<_, String>(matched || matches_rule(rule, input)?)
-    })? {
-        return Ok(PermissionDecision::Deny);
-    }
-    if permission.allow.iter().try_fold(false, |matched, rule| {
-        Ok::<_, String>(matched || matches_rule(rule, input)?)
-    })? {
-        return Ok(PermissionDecision::Allow);
+    decide_rules(permission, |rule| matches_rule(rule, input))
+}
+
+fn decide_rules<E>(
+    permission: &PolicyPermission,
+    matches: impl Fn(&HashMap<String, String>) -> Result<bool, E>,
+) -> Result<PermissionDecision, E> {
+    for (rules, decision) in [
+        (&permission.deny, PermissionDecision::Deny),
+        (&permission.allow, PermissionDecision::Allow),
+    ] {
+        for rule in rules {
+            if matches(rule)? {
+                return Ok(decision);
+            }
+        }
     }
     Ok(PermissionDecision::Ask)
+}
+
+enum CompatibilityPrecheck {
+    UseEcmaScript,
+    AmbiguousOrder,
+}
+
+fn compatibility_precheck(
+    rule: &HashMap<String, String>,
+    input: &serde_json::Value,
+) -> Result<bool, CompatibilityPrecheck> {
+    let mut nonmatching_field = false;
+    let mut incompatible_pattern = false;
+    for (field, pattern) in rule {
+        let Some(value) = field_value(input, field) else {
+            nonmatching_field = true;
+            continue;
+        };
+        match Regex::new(pattern) {
+            Ok(regex) => nonmatching_field |= !regex.is_match(&pattern_value(value)),
+            Err(_) => incompatible_pattern = true,
+        }
+    }
+    // A missing or nonmatching field can short-circuit before a regex error.
+    // Only delegate if the legacy Rust evaluator's field order matters.
+    match (nonmatching_field, incompatible_pattern) {
+        (true, true) => Err(CompatibilityPrecheck::AmbiguousOrder),
+        (false, true) => Err(CompatibilityPrecheck::UseEcmaScript),
+        (true, false) => Ok(false),
+        (false, false) => Ok(true),
+    }
 }
 
 fn matches_rule(rule: &HashMap<String, String>, input: &serde_json::Value) -> Result<bool, String> {

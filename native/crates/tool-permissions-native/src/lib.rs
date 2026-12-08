@@ -22,7 +22,7 @@ pub use contract::{
     RuleSaveRequest, RuleSaveResponse, ToolExecutionDecision, ToolExecutionRequest,
     ToolExecutionResponse,
 };
-use napi::bindgen_prelude::{FnArgs, Function, Promise, PromiseRaw};
+use napi::bindgen_prelude::{FnArgs, FunctionRef, Promise, PromiseRaw};
 use napi::{Env, Error, Result};
 use napi_derive::napi;
 use pi_api::{NodeHost, NodePathHost};
@@ -44,6 +44,8 @@ fn validate_nonce(nonce: &str) -> Result<()> {
     Ok(())
 }
 
+/// # Errors
+/// The operation, contract version, or nonce is invalid.
 #[napi]
 pub fn probe(request: ProbeRequest) -> Result<ProbeResponse> {
     if request.version != CONTRACT_VERSION || request.operation != "health" {
@@ -58,6 +60,8 @@ pub fn probe(request: ProbeRequest) -> Result<ProbeResponse> {
     })
 }
 
+/// # Errors
+/// The operation, contract version, or nonce is invalid. Shell syntax errors are reported in the response.
 #[napi]
 pub fn parse(request: ParseRequest) -> Result<ParseResponse> {
     if request.version != CONTRACT_VERSION || request.operation != "parse" {
@@ -67,6 +71,8 @@ pub fn parse(request: ParseRequest) -> Result<ParseResponse> {
     Ok(parser::parse(request))
 }
 
+/// # Errors
+/// The operation, contract version, or nonce is invalid. Policy errors are reported in the response.
 #[napi]
 pub fn parse_policy(request: PolicyRequest) -> Result<PolicyResponse> {
     if request.version != CONTRACT_VERSION || request.operation != "policy" {
@@ -76,6 +82,8 @@ pub fn parse_policy(request: PolicyRequest) -> Result<PolicyResponse> {
     Ok(policy::parse(request))
 }
 
+/// # Errors
+/// The request is invalid, a host capability is missing, or Pi cannot register the callbacks.
 #[napi]
 pub fn register_tool_permissions_callbacks(
     env: Env,
@@ -84,7 +92,7 @@ pub fn register_tool_permissions_callbacks(
     bridge: Option<napi::bindgen_prelude::Object>,
     node_host: napi::bindgen_prelude::Object,
 ) -> Result<NativeRegistrationResponse> {
-    registration::register_callbacks(&env, request, pi, bridge, node_host)
+    registration::register_callbacks(env, request, pi, bridge, node_host)
 }
 
 // Temporary read-only handoff to the TypeScript debug writer.
@@ -93,20 +101,28 @@ pub fn subagent_debug_log_path() -> Option<String> {
     lifecycle_callbacks::debug_log_path().map(str::to_owned)
 }
 
+/// # Errors
+/// Pi cannot register shutdown, the tracer, or the sample command.
 #[napi]
 pub fn register_direct_callbacks(env: Env, pi: pi_api::Pi) -> Result<bool> {
     let scoped = pi_api::ScopedPi::new(&env, &pi)?;
     scoped.register_callback(sample_callback::Tracer::default())?;
     scoped.register_callback(sample_callback::SampleCommand)?;
+    drop(pi);
     Ok(true)
 }
 
+/// # Errors
+/// Pi cannot register shutdown or the tracer.
 #[napi]
 pub fn register_callback_tracer(env: Env, pi: pi_api::Pi) -> Result<bool> {
     pi_api::ScopedPi::new(&env, &pi)?.register_callback(sample_callback::Tracer::default())?;
+    drop(pi);
     Ok(true)
 }
 
+/// # Errors
+/// The operation, contract version, or nonce is invalid.
 #[napi]
 pub fn evaluate_permission_orchestration(
     request: PermissionOrchestrationRequest,
@@ -120,6 +136,8 @@ pub fn evaluate_permission_orchestration(
     Ok(policy::evaluate_orchestration(request))
 }
 
+/// # Errors
+/// The operation, contract version, or nonce is invalid.
 #[napi]
 pub fn evaluate_policy(request: EvaluateRequest) -> Result<EvaluateResponse> {
     if request.version != CONTRACT_VERSION || request.operation != "evaluate" {
@@ -129,6 +147,8 @@ pub fn evaluate_policy(request: EvaluateRequest) -> Result<EvaluateResponse> {
     Ok(policy::evaluate(request))
 }
 
+/// # Errors
+/// The operation, contract version, or nonce is invalid.
 #[napi]
 pub fn evaluate_permission(request: PermissionEvaluationRequest) -> Result<EvaluateResponse> {
     if request.version != CONTRACT_VERSION || request.operation != "evaluate_permission" {
@@ -140,6 +160,8 @@ pub fn evaluate_permission(request: PermissionEvaluationRequest) -> Result<Evalu
     Ok(policy::evaluate_permission(request))
 }
 
+/// # Errors
+/// The request is invalid, a host capability is missing, or a required path cannot be resolved.
 #[napi]
 pub fn evaluate_path_trust(
     env: Env,
@@ -151,6 +173,8 @@ pub fn evaluate_path_trust(
         .map_err(Error::from_reason)
 }
 
+/// # Errors
+/// The host capabilities or audit request are invalid. A storage failure is reported in the response.
 #[napi]
 pub fn write_audit(
     env: Env,
@@ -159,11 +183,13 @@ pub fn write_audit(
 ) -> Result<AuditWriteResponse> {
     let node = NodeHost::from_host(&node_host)?;
     audit::write(request, |request, line| {
-        audit::storage::append(&env, &node, &request.home_dir, &request.now, line).is_ok()
+        audit::storage::append(env, &node, &request.home_dir, &request.now, line).is_ok()
     })
     .map_err(|error| Error::from_reason(error.to_string()))
 }
 
+/// # Errors
+/// The request or host is invalid, or policy cannot be read, updated, or persisted.
 #[napi]
 pub fn save_rule(
     env: Env,
@@ -171,20 +197,28 @@ pub fn save_rule(
     node_host: napi::bindgen_prelude::Object,
 ) -> Result<RuleSaveResponse> {
     let node = NodeHost::from_host(&node_host)?;
-    rule_save::save(request, &env, node.file_system())
+    rule_save::save(request, env, node.file_system())
         .map_err(|error| Error::from_reason(error.to_string()))
 }
 
+/// # Errors
+/// The request is invalid or the prompt cannot enter the queue. Presentation failures settle as denials.
 #[napi(ts_return_type = "Promise<PromptQueueResponse>")]
-pub fn decide_prompt<'env>(
-    env: &'env Env,
+pub fn decide_prompt(
+    env: &Env,
     request: PromptQueueRequest,
-    present: Function<'env, String, Promise<PromptQueueResolution>>,
-) -> Result<napi::bindgen_prelude::Object<'env>> {
-    prompt::decide(env, request, present)
+    present: FunctionRef<String, Promise<PromptQueueResolution>>,
+) -> Result<napi::bindgen_prelude::Object<'_>> {
+    let callback = present.borrow_back(env)?;
+    // The prompt queue takes its own reference when it accepts the callback.
+    drop(present);
+    prompt::decide(env, request, &callback)
 }
 
 /// Present a confirmation using Pi's host UI and accept only a boolean approval.
+///
+/// # Errors
+/// Pi cannot invoke the confirmation or attach the settlement handler.
 #[napi]
 pub fn confirm_permission(
     ui: napi::bindgen_prelude::Object,
@@ -204,13 +238,18 @@ pub async fn trace_async_promise(promise: Promise<String>) -> Result<String> {
     promise.await
 }
 
+/// # Errors
+/// The tool request is invalid or the execution callback cannot be invoked.
 #[napi]
-pub fn execute_tool<'env>(
+pub fn execute_tool(
     env: Env,
     request: ToolExecutionRequest,
-    execute: Function<'env, FnArgs<(String, String)>, PromiseRaw<'env, String>>,
-) -> Result<PromiseRaw<'env, ToolExecutionResponse>> {
-    execution::execute(&env, request, execute)
+    execute: FunctionRef<FnArgs<(String, String)>, PromiseRaw<'static, String>>,
+) -> Result<PromiseRaw<'static, ToolExecutionResponse>> {
+    let callback = execute.borrow_back(&env)?;
+    // The live handle is invoked synchronously; only its returned promise outlives this call.
+    drop(execute);
+    execution::execute(env, request, &callback)
 }
 
 #[cfg(test)]

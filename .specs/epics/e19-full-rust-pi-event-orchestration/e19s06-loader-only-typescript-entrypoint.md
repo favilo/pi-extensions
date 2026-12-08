@@ -15,30 +15,31 @@ Even after individual native operations moved to WASM, `index.ts` contains callb
 `index.ts` is limited to native module loading and one Rust initialization handoff. Rust owns all callback registration and permission behavior.
 
 ## 5. Happy path
-Pi loads `index.ts`; it loads the native/WASM module, passes Pi once to Rust initialization, and Rust performs all registration and behavior.
+Pi loads `index.ts`; it loads the native/WASM module and makes one Rust initialization call. That handoff supplies Pi and the minimal typed host capabilities retained by e19s09. Rust performs all registration and permission behavior.
 
 ## 6. Alternative flows
 - Missing or invalid WASM fails closed and cannot authorize a tool.
 - Rust initialization failure reports a fatal native-engine error rather than falling back to TypeScript.
 
 ## 7. Scope
-Final removal of TypeScript callback registration, bridge, permission behavior, and fallback paths.
+Remove TypeScript callback registration, policy-bearing bridge methods, permission behavior, and policy fallback paths. The single handoff may pass the typed, policy-free host adapters established in e19s09.
 
 ## 8. Non-goals
 Deleting the TypeScript entrypoint or changing Pi's package loading mechanism.
 
 ## 9. Dependencies
-- e19s01 through e19s05.
+- [e19s09](e19s09-minimize-typescript-host-bridges.md) is the immediate prerequisite; it defines the host adapters permitted in the handoff.
+- The accepted callback, interactive surface, and lifecycle work in e19s01, e19s02, e19s04, e19s05, and e19s08.
 - Existing native load-fatal boundary.
 
 ## 10. Assumptions
 All production callback categories and interactive behaviors have passing Rust parity contracts before removal begins.
 
 ## 11. Data model
-No TypeScript permission domain state remains; initialization inputs are Pi and native module availability only.
+No TypeScript permission domain state remains. Initialization receives Pi and the typed host capabilities needed by WASI.
 
 ## 12. Interfaces
-The entrypoint exposes only a loader and one-time `initialize(pi)`-style Rust handoff.
+The entrypoint exposes only a loader and a one-time `initialize(pi, host)`-style Rust handoff. The host adapter performs platform operations, not policy.
 
 **Reason for Depth:** A minimal entrypoint makes ownership auditable and prevents accidental reintroduction of TypeScript permission behavior.
 

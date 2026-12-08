@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { setNativePackagePathForTests } from "./native-package.ts";
 
 /** Generic NodeHost capabilities required by native registration tests. */
@@ -20,6 +20,7 @@ export const NATIVE_NODE_HOST = {
   fileSystem: {
     dirname,
     join,
+    relative,
     tmpdir,
     mkdtemp: mkdtempSync,
     mkdir(): void {},

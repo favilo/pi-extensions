@@ -1,6 +1,6 @@
 import "../test-support/forbid-fetch.ts";
 import { createRequire } from "node:module";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
   appendFileSync,
@@ -19,12 +19,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import {
   createAgentSession,
   DefaultResourceLoader,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { parsePermissions, permissionDecision } from "./config.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
 import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 import { createPromptInteraction } from "./native-prompt-queue.ts";
@@ -140,6 +141,1259 @@ const assert = require("node:assert/strict");
     );
     assert.deepEqual(result, { mode: "native", registrations: ["tool_call"] });
   });
+});
+
+test("Rust allows ordinary subagent result lookups without delegating export authorization", async () => {
+  const native = requireNativePackage(bundledNativePackagePath()) as Parameters<
+    typeof registerBundledNative
+  >[0];
+  const handlers = new Map<
+    string,
+    (event: unknown, context: unknown) => unknown
+  >();
+  const forwarded: unknown[] = [];
+  const deniedExport = { block: true, reason: "write authorization required" };
+  registerBundledNative(
+    native,
+    {
+      version: NATIVE_CONTRACT_VERSION,
+      operation: "register_callbacks",
+      nonce: "native-subagent-result-lookup",
+    },
+    {
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+      registerCommand() {},
+      registerEntryRenderer() {},
+    },
+    {
+      authorizeToolCall(event: unknown) {
+        forwarded.push(event);
+        return deniedExport;
+      },
+    },
+  );
+  const toolCall = handlers.get("tool_call");
+  assert.ok(toolCall);
+  const lookup = {
+    toolName: "subagent_result",
+    toolCallId: "lookup",
+    input: { id: "child-1" },
+  };
+  const exportRequest = {
+    ...lookup,
+    toolCallId: "export",
+    input: { ...lookup.input, full_context: "" },
+  };
+
+  assert.equal(await toolCall(lookup, {}), undefined);
+  assert.deepEqual(await toolCall(exportRequest, {}), deniedExport);
+  assert.deepEqual(forwarded, [exportRequest]);
+
+  await handlers.get("session_shutdown")?.({}, {});
+  assert.deepEqual(await toolCall(lookup, {}), {
+    block: true,
+    reason: "Permission session is closed.",
+  });
+});
+
+function createExportFixture(
+  t: TestContext,
+  options: {
+    trustProject?: boolean;
+    yolo?: boolean;
+    fileSystem?: Partial<typeof nodeHost.fileSystem>;
+    presentPermissionReview?: (request: unknown, context: unknown) => unknown;
+  } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), "pi-wasm-export-authorization-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "project", "nested");
+  mkdirSync(cwd, { recursive: true });
+  const native = requireNativePackage(bundledNativePackagePath()) as Parameters<
+    typeof registerBundledNative
+  >[0];
+  const handlers = new Map<
+    string,
+    (event: unknown, context: unknown) => unknown
+  >();
+  let delegated = false;
+  registerBundledNative(
+    native,
+    {
+      version: NATIVE_CONTRACT_VERSION,
+      operation: "register_callbacks",
+      nonce: "native-subagent-export-authorization",
+    },
+    {
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+      registerCommand() {},
+      registerEntryRenderer() {},
+    },
+    {
+      authorizeToolCall() {
+        delegated = true;
+        return { block: true, reason: "delegated to TypeScript" };
+      },
+      presentPermissionReview: options.presentPermissionReview,
+      projectConfig: {
+        agentDir: () => root,
+        configDirName: ".pi",
+        trustEntry: () =>
+          options.trustProject
+            ? { path: join(root, "project"), decision: true }
+            : null,
+      },
+    },
+    {
+      ...nodeHost,
+      fileSystem: { ...nodeHost.fileSystem, ...options.fileSystem },
+      environment: {
+        get: (name: string) =>
+          options.yolo && name === "PI_PERMISSION_YOLO" ? " YeS " : undefined,
+        homedir: () => root,
+      },
+      time: { ...nodeHost.time, nowIso: () => "2026-07-31T12:00:00.000Z" },
+    },
+  );
+  const toolCall = handlers.get("tool_call");
+  assert.ok(toolCall);
+  return {
+    root,
+    async exportContext(path = "@export.json", context = {}) {
+      const input = { id: "child-1", full_context: path };
+      const result = await toolCall(
+        { toolName: "subagent_result", toolCallId: "export", input },
+        { cwd, hasUI: false, ...context },
+      );
+      return { result, delegated, path: input.full_context };
+    },
+    async readPath(
+      path: string,
+      reason?: string,
+      context = {},
+      toolName: "read" | "grep" | "find" | "ls" = "read",
+    ) {
+      const input = reason === undefined ? { path } : { path, reason };
+      const result = await toolCall(
+        { toolName, toolCallId: toolName, input },
+        { cwd, hasUI: false, ...context },
+      );
+      return { result, delegated, path: input.path };
+    },
+    expectedPath: join(realpathSync(cwd), "export.json"),
+    readAudit: () =>
+      JSON.parse(
+        readFileSync(
+          join(root, ".pi", "tool-permissions", "audit-2026-07-31.log"),
+          "utf8",
+        ),
+      ),
+  };
+}
+
+test("Rust blocks a subagent context export denied by the write policy even in YOLO mode", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\ndeny = [{}]\n",
+  );
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_pattern");
+  assert.equal(audit.tool, "write");
+});
+
+test("Rust allows a subagent context export when trusted project policy allows it before the user deny", async (t) => {
+  const fixture = createExportFixture(t, { trustProject: true });
+  const project = join(fixture.root, "project");
+  mkdirSync(join(project, ".jj"));
+  mkdirSync(join(project, ".pi"));
+  writeFileSync(
+    join(project, ".pi", "permissions.toml"),
+    "[permissions.write]\nallow = [{ path = 'export[.]json$' }]\n",
+  );
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\ndeny = [{}]\n",
+  );
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: undefined,
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "allow_pattern");
+  assert.equal(audit.tool, "write");
+  assert.equal(audit.path, fixture.expectedPath);
+});
+
+test("Rust denies a headless subagent context export when no write rule matches", async (t) => {
+  const fixture = createExportFixture(t);
+  const reason =
+    "Blocked write: file edits require explicit interactive permission or an allow rule.";
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: { block: true, reason },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_no_ui");
+  assert.equal(audit.path, fixture.expectedPath);
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust preserves YOLO allows for headless subagent context exports with no matching write rule", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: undefined,
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "allow_pattern");
+  assert.equal(audit.path, fixture.expectedPath);
+});
+
+test("Rust blocks a subagent context export whose destination parent cannot be resolved", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+
+  const exported = await fixture.exportContext("@missing/export.json");
+
+  assert.equal(exported.delegated, false);
+  assert.equal(exported.path, "@missing/export.json");
+  assert.ok(
+    exported.result &&
+      typeof exported.result === "object" &&
+      "reason" in exported.result,
+  );
+  assert.match(String(exported.result.reason), /^Blocked write: .*ENOENT/);
+  assert.deepEqual(exported.result, {
+    block: true,
+    reason: exported.result.reason,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_path_resolution");
+  assert.equal(audit.reason, exported.result.reason);
+  assert.equal(audit.path, undefined);
+});
+
+test("Rust presents and settles an export review through Pi's RPC confirmation", async (t) => {
+  const fixture = createExportFixture(t);
+  const confirmations: Array<{ title: string; body: string }> = [];
+
+  const exported = await fixture.exportContext("@export.json", {
+    hasUI: true,
+    mode: "rpc",
+    sessionManager: { getSessionId: () => "export-rpc" },
+    ui: {
+      async confirm(title: string, body: string) {
+        confirmations.push({ title, body });
+        return true;
+      },
+    },
+  });
+
+  assert.deepEqual(exported, {
+    result: undefined,
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.deepEqual(confirmations, [
+    {
+      title: "Export subagent result?",
+      body: [
+        "Path: export.json",
+        "",
+        "Export full versioned child context to a local file.",
+        "",
+        "Child ID: child-1",
+        `Target: ${fixture.expectedPath}`,
+        "Overwrite: false",
+      ].join("\n"),
+    },
+  ]);
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "allow_once");
+  assert.equal(audit.path, fixture.expectedPath);
+});
+
+test(
+  "aborting an RPC export releases the native queue and rejects late approval",
+  { timeout: 3000 },
+  async (t) => {
+    const fixture = createExportFixture(t);
+    const parent = new AbortController();
+    let announceDialog: ((signal: AbortSignal) => void) | undefined;
+    const dialog = new Promise<AbortSignal>((resolve) => {
+      announceDialog = resolve;
+    });
+    let lateApproval: ((approved: boolean) => void) | undefined;
+    const response = new Promise<boolean>((resolve) => {
+      lateApproval = resolve;
+    });
+    const context = {
+      hasUI: true,
+      mode: "rpc",
+      sessionManager: { getSessionId: () => "export-rpc-abort" },
+    };
+    const exported = fixture.exportContext("@export.json", {
+      ...context,
+      signal: parent.signal,
+      ui: {
+        confirm(
+          _title: string,
+          _body: string,
+          options: { signal: AbortSignal },
+        ) {
+          announceDialog?.(options.signal);
+          return response;
+        },
+      },
+    });
+    const shown = await Promise.race([
+      dialog.then((signal) => ({ kind: "shown" as const, signal })),
+      exported.then((outcome) => ({ kind: "settled" as const, outcome })),
+    ]);
+    assert.equal(shown.kind, "shown");
+    parent.abort();
+
+    assert.deepEqual(await exported, {
+      result: { block: true, reason: "User denied write." },
+      delegated: false,
+      path: fixture.expectedPath,
+    });
+    assert.equal(shown.signal.aborted, true);
+    assert.equal(fixture.readAudit().decision, "cancel");
+
+    const next = await fixture.exportContext("@next.json", {
+      ...context,
+      ui: { confirm: async () => true },
+    });
+    assert.equal(next.result, undefined);
+    assert.equal(next.delegated, false);
+    lateApproval?.(true);
+  },
+);
+
+test("Rust prepares a TUI write review for the canonical export and binds the denial steering", async (t) => {
+  let review: unknown;
+  const fixture = createExportFixture(t, {
+    presentPermissionReview: async (request) => {
+      review = request;
+      return {
+        allowed: false,
+        decision: "deny",
+        steering: "Use a different target",
+      };
+    },
+  });
+
+  const exported = await fixture.exportContext("@export.json", {
+    hasUI: true,
+    mode: "tui",
+  });
+
+  assert.deepEqual(exported, {
+    result: {
+      block: true,
+      reason: "User denied write. (reason: Use a different target)",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.deepEqual(review, {
+    toolCallId: "export",
+    cwd: join(fixture.root, "project", "nested"),
+    path: fixture.expectedPath,
+    title: "Export subagent result?",
+    stickyHeader: "Path: export.json",
+    body: [
+      "Export full versioned child context to a local file.",
+      "",
+      "Child ID: child-1",
+      `Target: ${fixture.expectedPath}`,
+      "Overwrite: false",
+    ].join("\n"),
+    suggestedPattern: `^${fixture.expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny");
+  assert.equal(audit.path, fixture.expectedPath);
+  assert.equal(audit.steering, "Use a different target");
+});
+
+test("Rust denies a headless export when the write policy cannot be read, even in YOLO mode", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const policy = join(fixture.root, "permissions.toml");
+  mkdirSync(policy);
+
+  const exported = await fixture.exportContext();
+
+  assert.equal(exported.delegated, false);
+  assert.equal(exported.path, fixture.expectedPath);
+  assert.ok(
+    exported.result &&
+      typeof exported.result === "object" &&
+      "reason" in exported.result,
+  );
+  const reason = String(exported.result.reason);
+  assert.match(
+    reason,
+    /^Blocked tool call: User permission policy could not be read: .*EISDIR/,
+  );
+  assert.ok(reason.endsWith(`\n\nPath: ${policy}`));
+  assert.deepEqual(exported.result, { block: true, reason });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_policy_error");
+  assert.equal(audit.tool, "permissions");
+  assert.equal(audit.reason, reason);
+  assert.equal(audit.path, undefined);
+});
+
+test("Rust presents an unreadable export policy warning in RPC before applying YOLO", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const policy = join(fixture.root, "permissions.toml");
+  mkdirSync(policy);
+  let warning: { title: string; body: string } | undefined;
+
+  const exported = await fixture.exportContext("@export.json", {
+    hasUI: true,
+    mode: "rpc",
+    sessionManager: { getSessionId: () => "export-policy-warning" },
+    ui: {
+      async confirm(title: string, body: string) {
+        warning = { title, body };
+        return false;
+      },
+    },
+  });
+
+  const reason =
+    "Tool call blocked because the permission policy could not be read.";
+  assert.deepEqual(exported, {
+    result: { block: true, reason },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(warning?.title, "Permission policy warning");
+  assert.match(
+    warning.body,
+    /^User permission policy could not be read: .*EISDIR/,
+  );
+  assert.ok(warning.body.endsWith(`\n\nPath: ${policy}`));
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_policy_error");
+  assert.equal(audit.tool, "permissions");
+  assert.equal(audit.path, policy);
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust allows a TUI export once after the user accepts an unreadable policy warning", async (t) => {
+  let warning: unknown;
+  const fixture = createExportFixture(t, {
+    presentPermissionReview: async (request) => {
+      warning = request;
+      return { allowed: true, decision: "allow_once" };
+    },
+  });
+  const policy = join(fixture.root, "permissions.toml");
+  mkdirSync(policy);
+
+  const exported = await fixture.exportContext("@export.json", {
+    hasUI: true,
+    mode: "tui",
+  });
+
+  assert.deepEqual(exported, {
+    result: undefined,
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.ok(warning && typeof warning === "object" && "diagnostic" in warning);
+  assert.match(
+    String(warning.diagnostic),
+    /^User permission policy could not be read: .*EISDIR/,
+  );
+  assert.deepEqual(warning, {
+    toolCallId: "export",
+    cwd: join(fixture.root, "project", "nested"),
+    path: policy,
+    title: "Permission policy warning",
+    diagnostic: warning.diagnostic,
+    body: `${warning.diagnostic}\n\nPath: ${policy}`,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "allow_once_policy_warning");
+  assert.equal(audit.tool, "permissions");
+  assert.equal(audit.path, policy);
+});
+
+test("Rust preserves ECMAScript-only export regex denies before a matching allow", async (t) => {
+  const fixture = createExportFixture(t);
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    [
+      "[permissions.write]",
+      "deny = [{ path = '(?<=.)export[.]json$' }]",
+      "allow = [{}]",
+      "",
+    ].join("\n"),
+  );
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust reports an invalid export regex rather than dropping the deny or falling through to YOLO", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const policy = join(fixture.root, "permissions.toml");
+  writeFileSync(
+    policy,
+    "[permissions.write]\ndeny = [{ path = '[' }]\nallow = [{}]\n",
+  );
+
+  const exported = await fixture.exportContext();
+
+  assert.equal(exported.delegated, false);
+  assert.equal(exported.path, fixture.expectedPath);
+  assert.ok(
+    exported.result &&
+      typeof exported.result === "object" &&
+      "reason" in exported.result,
+  );
+  const reason = String(exported.result.reason);
+  assert.match(
+    reason,
+    /^Blocked tool call: User permission policy could not be read: Invalid regular expression:/,
+  );
+  assert.ok(reason.endsWith(`\n\nPath: ${policy}`));
+  assert.deepEqual(exported.result, { block: true, reason });
+  assert.equal(fixture.readAudit().decision, "deny_policy_error");
+});
+
+test("Rust preserves the legacy normalization of prototype-setter keys in export rules", async (t) => {
+  const fixture = createExportFixture(t);
+  const source =
+    "[permissions.write]\ndeny = [{ '__proto__' = '^never$' }]\nallow = [{}]\n";
+  writeFileSync(join(fixture.root, "permissions.toml"), source);
+  const legacy = permissionDecision(parsePermissions(source).write, {
+    path: fixture.expectedPath,
+  });
+  assert.equal(legacy, "deny");
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust stops on a malformed project write rule list instead of allowing the export under user policy", async (t) => {
+  const fixture = createExportFixture(t, { trustProject: true, yolo: true });
+  const project = join(fixture.root, "project");
+  mkdirSync(join(project, ".jj"));
+  mkdirSync(join(project, ".pi"));
+  const policy = join(project, ".pi", "permissions.toml");
+  const malformed = "[permissions.write]\nallow = '*'\n";
+  writeFileSync(policy, malformed);
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\nallow = [{}]\n",
+  );
+  assert.throws(
+    () => parsePermissions(malformed),
+    /permissions\.write\.allow must be an array/,
+  );
+
+  const exported = await fixture.exportContext();
+
+  const reason = `Blocked tool call: Project permission policy could not be read: permissions.write.allow must be an array\n\nPath: ${realpathSync(policy)}`;
+  assert.deepEqual(exported, {
+    result: { block: true, reason },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_policy_error");
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust keeps legacy ECMAScript field lookup when a path rule requires that engine", async (t) => {
+  const fixture = createExportFixture(t);
+  const source = [
+    "[permissions.write]",
+    "deny = [{ path = '(?<=.)unrelated[.]json$' }, { constructor = '^undefined$' }]",
+    "allow = [{}]",
+    "",
+  ].join("\n");
+  writeFileSync(join(fixture.root, "permissions.toml"), source);
+  assert.equal(
+    permissionDecision(parsePermissions(source).write, {
+      path: fixture.expectedPath,
+    }),
+    "deny",
+  );
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust diagnoses malformed export policy values the legacy reader also rejects", async (t) => {
+  const cases = [
+    {
+      source: "[permissions.write]\ndeny = [{ path = 42 }]\n",
+      diagnostic: "permissions.write.deny[0] must contain string patterns",
+    },
+    {
+      source: "[permissions.write]\ndeny = [false]\n",
+      diagnostic: "permissions.write.deny[0] must be a table",
+    },
+    {
+      source: "[permissions]\nwrite = 42\n",
+      diagnostic: "permissions.write must be a table",
+    },
+  ];
+  for (const { source, diagnostic } of cases) {
+    await t.test(diagnostic, async (child) => {
+      const fixture = createExportFixture(child, { yolo: true });
+      const policy = join(fixture.root, "permissions.toml");
+      writeFileSync(policy, source);
+      assert.throws(() => parsePermissions(source), { message: diagnostic });
+
+      const exported = await fixture.exportContext();
+
+      assert.deepEqual(exported, {
+        result: {
+          block: true,
+          reason: `Blocked tool call: User permission policy could not be read: ${diagnostic}\n\nPath: ${policy}`,
+        },
+        delegated: false,
+        path: fixture.expectedPath,
+      });
+      assert.equal(fixture.readAudit().decision, "deny_policy_error");
+    });
+  }
+});
+
+test("Rust preserves a date-valued legacy deny rule that decodes as an empty table", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const source = "[permissions.write]\ndeny = [2026-12-09]\nallow = [{}]\n";
+  writeFileSync(join(fixture.root, "permissions.toml"), source);
+  const legacy = parsePermissions(source).write;
+  assert.deepEqual(legacy.deny, [{}]);
+  assert.equal(
+    permissionDecision(legacy, { path: fixture.expectedPath }),
+    "deny",
+  );
+
+  const exported = await fixture.exportContext();
+
+  assert.deepEqual(exported, {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust blocks a read whose path cannot be resolved before legacy authorization", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+
+  const read = await fixture.readPath("missing.txt");
+
+  assert.equal(read.delegated, false);
+  assert.equal(read.path, "missing.txt");
+  assert.ok(
+    read.result && typeof read.result === "object" && "reason" in read.result,
+  );
+  const reason = String(read.result.reason);
+  assert.match(reason, /^Blocked read: .*ENOENT/);
+  assert.deepEqual(read.result, { block: true, reason });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "deny_path_resolution");
+  assert.equal(audit.reason, reason);
+  assert.equal(audit.path, undefined);
+});
+
+test("Rust enforces a configured deny on a resolved in-project read using all rule fields", async (t) => {
+  const fixture = createExportFixture(t);
+  const file = join(fixture.root, "project", "nested", "internal.txt");
+  writeFileSync(file, "fixture");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    '[permissions.read]\nallow = [{}]\ndeny = [{ path = "internal[.]txt$", reason = "^review$" }]\n',
+  );
+
+  const read = await fixture.readPath("internal.txt", "review");
+
+  const reason = "Blocked read: arguments match a configured deny rule.";
+  assert.deepEqual(read, {
+    result: { block: true, reason },
+    delegated: false,
+    path: realpathSync(file),
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "deny_pattern");
+  assert.equal(audit.path, read.path);
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust blocks an ignored read even when user policy allows it", async (t) => {
+  const fixture = createExportFixture(t);
+  const cwd = join(fixture.root, "project", "nested");
+  const file = join(cwd, "internal.txt");
+  const ignore = join(cwd, ".aiignore");
+  writeFileSync(file, "fixture");
+  writeFileSync(ignore, "internal.txt\n");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.read]\nallow = [{}]\n",
+  );
+
+  const read = await fixture.readPath("internal.txt");
+
+  const reason = `Blocked read: internal.txt is matched by ${realpathSync(ignore)}.`;
+  assert.deepEqual(read, {
+    result: { block: true, reason },
+    delegated: false,
+    path: realpathSync(file),
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "deny_aiignore");
+  assert.equal(audit.path, read.path);
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust reports an unreadable read policy before an ignored-path denial", async (t) => {
+  const fixture = createExportFixture(t, { trustProject: true, yolo: true });
+  const cwd = join(fixture.root, "project", "nested");
+  const file = join(cwd, "internal.txt");
+  const config = join(cwd, ".pi");
+  const policy = join(config, "permissions.toml");
+  writeFileSync(file, "fixture");
+  writeFileSync(join(cwd, ".aiignore"), "internal.txt\n");
+  mkdirSync(config);
+  writeFileSync(policy, "[permissions.read]\ndeny = true\n");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.read]\nallow = [{}]\n",
+  );
+
+  const read = await fixture.readPath("internal.txt");
+
+  const reason = `Blocked tool call: Project permission policy could not be read: permissions.read.deny must be an array\n\nPath: ${realpathSync(policy)}`;
+  assert.deepEqual(read, {
+    result: { block: true, reason },
+    delegated: false,
+    path: realpathSync(file),
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "permissions");
+  assert.equal(audit.decision, "deny_policy_error");
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust blocks a headless read with an invalid ignore file before applying a configured allow", async (t) => {
+  const fixture = createExportFixture(t);
+  const cwd = join(fixture.root, "project", "nested");
+  const file = join(cwd, "internal.txt");
+  writeFileSync(file, "fixture");
+  writeFileSync(join(cwd, ".aiignore"), "[z-a]\n");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.read]\nallow = [{}]\n",
+  );
+
+  const read = await fixture.readPath("internal.txt");
+
+  assert.equal(read.delegated, false);
+  assert.equal(read.path, realpathSync(file));
+  const audit = fixture.readAudit();
+  assert.match(audit.reason, /^Blocked read: .*\.aiignore/);
+  assert.deepEqual(read.result, { block: true, reason: audit.reason });
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "deny_policy_error");
+  assert.equal(audit.path, read.path);
+});
+
+test("Rust preserves a read deny after the legacy loader drops a prototype-setter rule field", async (t) => {
+  const fixture = createExportFixture(t);
+  const file = join(fixture.root, "project", "nested", "internal.txt");
+  writeFileSync(file, "fixture");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    '[permissions.read]\nallow = [{}]\ndeny = [{ __proto__ = "^never$" }]\n',
+  );
+
+  const read = await fixture.readPath("internal.txt");
+
+  assert.deepEqual(read, {
+    result: {
+      block: true,
+      reason: "Blocked read: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: realpathSync(file),
+  });
+});
+
+test("Rust allows an external read under trusted project policy before a user deny", async (t) => {
+  const fixture = createExportFixture(t, { trustProject: true });
+  const cwd = join(fixture.root, "project", "nested");
+  const file = join(fixture.root, "external.txt");
+  writeFileSync(file, "fixture");
+  mkdirSync(join(cwd, ".pi"));
+  writeFileSync(
+    join(cwd, ".pi", "permissions.toml"),
+    "[permissions.read]\nallow = [{}]\n",
+  );
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.read]\ndeny = [{}]\n",
+  );
+
+  const read = await fixture.readPath(file);
+
+  assert.deepEqual(read, {
+    result: undefined,
+    delegated: false,
+    path: realpathSync(file),
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "allow_pattern");
+  assert.equal(audit.path, read.path);
+  assert.equal(audit.reason, "project");
+});
+
+test("Rust allows an ordinary headless read only while its canonical path stays in the project", async (t) => {
+  const fixture = createExportFixture(t);
+  const cwd = join(fixture.root, "project", "nested");
+  const inside = join(cwd, "internal.txt");
+  const outside = join(fixture.root, "external.txt");
+  writeFileSync(inside, "fixture");
+  writeFileSync(outside, "fixture");
+
+  assert.deepEqual(await fixture.readPath("internal.txt"), {
+    result: undefined,
+    delegated: false,
+    path: realpathSync(inside),
+  });
+  assert.throws(fixture.readAudit, { code: "ENOENT" });
+
+  const reason =
+    "Blocked read: accessing paths outside the project requires explicit interactive permission or an allow rule.";
+  assert.deepEqual(await fixture.readPath(outside), {
+    result: { block: true, reason },
+    delegated: false,
+    path: realpathSync(outside),
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "deny_no_ui");
+  assert.equal(audit.path, realpathSync(outside));
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust attributes a headless external read allowed by YOLO mode", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const file = join(fixture.root, "external.txt");
+  writeFileSync(file, "fixture");
+
+  assert.deepEqual(await fixture.readPath(file), {
+    result: undefined,
+    delegated: false,
+    path: realpathSync(file),
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "allow_pattern");
+  assert.equal(audit.path, realpathSync(file));
+  assert.equal(audit.reason, "yolo_mode");
+});
+
+test("Rust presents a read policy warning in RPC before considering the YOLO allow", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const file = join(fixture.root, "project", "nested", "internal.txt");
+  const policy = join(fixture.root, "permissions.toml");
+  writeFileSync(file, "fixture");
+  mkdirSync(policy);
+  let warning: { title: string; body: string } | undefined;
+
+  const read = await fixture.readPath("internal.txt", undefined, {
+    hasUI: true,
+    mode: "rpc",
+    sessionManager: { getSessionId: () => "read-policy-warning" },
+    ui: {
+      async confirm(title: string, body: string) {
+        warning = { title, body };
+        return false;
+      },
+    },
+  });
+
+  const reason =
+    "Tool call blocked because the permission policy could not be read.";
+  assert.deepEqual(read, {
+    result: { block: true, reason },
+    delegated: false,
+    path: realpathSync(file),
+  });
+  assert.equal(warning?.title, "Permission policy warning");
+  assert.match(
+    warning.body,
+    /^User permission policy could not be read: .*EISDIR/,
+  );
+  assert.ok(warning.body.endsWith(`\n\nPath: ${policy}`));
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "permissions");
+  assert.equal(audit.decision, "deny_policy_error");
+  assert.equal(audit.path, policy);
+  assert.equal(audit.reason, reason);
+});
+
+test("Rust requires one-time RPC confirmation for a read with a broken ignore file", async (t) => {
+  const fixture = createExportFixture(t);
+  const cwd = join(fixture.root, "project", "nested");
+  const file = join(cwd, "internal.txt");
+  writeFileSync(file, "fixture");
+  writeFileSync(join(cwd, ".aiignore"), "[z-a]\n");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.read]\nallow = [{}]\n",
+  );
+  const warnings: string[] = [];
+
+  const read = await fixture.readPath("internal.txt", undefined, {
+    hasUI: true,
+    mode: "rpc",
+    sessionManager: { getSessionId: () => "read-path-warning" },
+    ui: {
+      async confirm(title: string, body: string) {
+        warnings.push(title, body);
+        return true;
+      },
+    },
+  });
+
+  assert.deepEqual(read, {
+    result: undefined,
+    delegated: false,
+    path: realpathSync(file),
+  });
+  assert.equal(warnings.length, 2);
+  assert.equal(warnings[0], "Permission file needs attention");
+  assert.match(warnings[1], /^.*\.aiignore[^\n]*\n\nPath:/);
+  assert.ok(
+    warnings[1].endsWith(
+      "Allow this call once so the file can be fixed. This does not save a rule.",
+    ),
+  );
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "allow_once");
+  assert.equal(audit.path, read.path);
+});
+
+test("Rust presents and audits a TUI review for an unlisted external read", async (t) => {
+  let review: unknown;
+  const fixture = createExportFixture(t, {
+    presentPermissionReview(request) {
+      review = request;
+      return Promise.resolve({
+        allowed: false,
+        decision: "deny",
+        steering: "keep it private",
+      });
+    },
+  });
+  const file = join(fixture.root, "external.txt");
+  writeFileSync(file, "fixture");
+  const canonical = realpathSync(file);
+  const project = realpathSync(join(fixture.root, "project", "nested"));
+
+  const read = await fixture.readPath(file, "check the fixture", {
+    hasUI: true,
+    mode: "tui",
+  });
+
+  assert.deepEqual(read, {
+    result: {
+      block: true,
+      reason: "User denied external read path. (reason: keep it private)",
+    },
+    delegated: false,
+    path: canonical,
+  });
+  assert.deepEqual(review, {
+    toolCallId: "read",
+    toolName: "read",
+    inputJson: JSON.stringify({ path: canonical, reason: "check the fixture" }),
+    cwd: join(fixture.root, "project", "nested"),
+    path: canonical,
+    title: "Allow external read path?",
+    body: `pi wants to use read on a path outside the project directory.\n\nProject: ${project}\nPath: ${canonical}\n\nRules are stored under permissions.read in ${join(fixture.root, "permissions.toml")}.`,
+    suggestedPattern: `^${canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "deny");
+  assert.equal(audit.path, canonical);
+  assert.equal(audit.steering, "keep it private");
+});
+
+for (const tool of ["grep", "find", "ls"] as const) {
+  test(`Rust uses read policy for ${tool} but presents and audits its own external review`, async (t) => {
+    const prompts: string[] = [];
+    const fixture = createExportFixture(t);
+    const file = join(fixture.root, "external.txt");
+    writeFileSync(file, "fixture");
+    const canonical = realpathSync(file);
+
+    const read = await fixture.readPath(
+      file,
+      undefined,
+      {
+        hasUI: true,
+        mode: "rpc",
+        sessionManager: { getSessionId: () => `external-${tool}` },
+        ui: {
+          async confirm(title: string, body: string) {
+            prompts.push(title, body);
+            return false;
+          },
+        },
+      },
+      tool,
+    );
+
+    assert.deepEqual(read, {
+      result: { block: true, reason: `User denied external ${tool} path.` },
+      delegated: false,
+      path: canonical,
+    });
+    assert.equal(prompts[0], `Allow external ${tool} path?`);
+    assert.match(prompts[1], /Rules are stored under permissions\.read/);
+    assert.equal(fixture.readAudit().tool, tool);
+  });
+}
+
+test("Rust allows an external read once after RPC confirmation", async (t) => {
+  const fixture = createExportFixture(t);
+  const file = join(fixture.root, "external.txt");
+  writeFileSync(file, "fixture");
+  const canonical = realpathSync(file);
+  const prompts: { title: string; body: string }[] = [];
+
+  const read = await fixture.readPath(file, undefined, {
+    hasUI: true,
+    mode: "rpc",
+    sessionManager: { getSessionId: () => "external-read" },
+    ui: {
+      async confirm(title: string, body: string) {
+        prompts.push({ title, body });
+        return true;
+      },
+    },
+  });
+
+  assert.deepEqual(read, {
+    result: undefined,
+    delegated: false,
+    path: canonical,
+  });
+  assert.deepEqual(
+    prompts.map(({ title }) => title),
+    ["Allow external read path?"],
+  );
+  assert.ok(prompts[0].body.includes(`\nPath: ${canonical}\n`));
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "read");
+  assert.equal(audit.decision, "allow_once");
+  assert.equal(audit.path, canonical);
+});
+
+for (const mode of [undefined, "tui"] as const) {
+  test(`Rust uses confirm-only UI for external reads with mode ${mode ?? "unset"}`, async (t) => {
+    const fixture = createExportFixture(t);
+    const file = join(fixture.root, "external.txt");
+    writeFileSync(file, "fixture");
+    const prompts: string[] = [];
+
+    const read = await fixture.readPath(file, undefined, {
+      hasUI: true,
+      mode,
+      sessionManager: { getSessionId: () => "confirm-only-read" },
+      ui: {
+        async confirm(title: string) {
+          prompts.push(title);
+          return true;
+        },
+      },
+    });
+
+    assert.deepEqual(read, {
+      result: undefined,
+      delegated: false,
+      path: realpathSync(file),
+    });
+    assert.deepEqual(prompts, ["Allow external read path?"]);
+    assert.equal(fixture.readAudit().decision, "allow_once");
+  });
+}
+
+test("Rust enforces an ECMAScript-only read deny on non-path arguments before YOLO", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const file = join(fixture.root, "project", "nested", "internal.txt");
+  writeFileSync(file, "fixture");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    '[permissions.read]\nallow = [{}]\ndeny = [{ reason = "^review(?= only)" }]\n',
+  );
+
+  const read = await fixture.readPath("internal.txt", "review only");
+
+  assert.deepEqual(read, {
+    result: {
+      block: true,
+      reason: "Blocked read: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: realpathSync(file),
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust enforces a mixed-field read deny when both predicates match", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const file = join(fixture.root, "project", "nested", "internal.txt");
+  writeFileSync(file, "fixture");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    '[permissions.read]\nallow = [{}]\ndeny = [{ path = "internal[.]txt$", reason = "^review(?= only)" }]\n',
+  );
+
+  const read = await fixture.readPath("internal.txt", "review only");
+
+  assert.deepEqual(read, {
+    result: {
+      block: true,
+      reason: "Blocked read: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: realpathSync(file),
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test(
+  "Rust preserves implicit read permission at a POSIX filesystem root",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const fixture = createExportFixture(t);
+    const file = join(fixture.root, "root-relative.txt");
+    writeFileSync(file, "fixture");
+
+    const read = await fixture.readPath(file, undefined, { cwd: "/" });
+
+    assert.deepEqual(read, {
+      result: undefined,
+      delegated: false,
+      path: realpathSync(file),
+    });
+    assert.throws(fixture.readAudit, { code: "ENOENT" });
+  },
+);
+
+test("Rust uses host containment for canonical paths with drive letters", async (t) => {
+  const cwd = "C:\\workspace";
+  const inside = "C:\\workspace\\notes.txt";
+  const outside = "D:\\notes.txt";
+  const driveFileSystem = {
+    relative: win32.relative,
+    realpath(path: string) {
+      switch (win32.normalize(path)) {
+        case cwd:
+          return cwd;
+        case inside:
+          return inside;
+        case "C:\\workspace\\linked.txt":
+          return outside;
+        default:
+          return realpathSync(path);
+      }
+    },
+  };
+  const fixture = createExportFixture(t, { fileSystem: driveFileSystem });
+
+  assert.deepEqual(await fixture.readPath("notes.txt", undefined, { cwd }), {
+    result: undefined,
+    delegated: false,
+    path: inside,
+  });
+  assert.deepEqual(await fixture.readPath("linked.txt", undefined, { cwd }), {
+    result: {
+      block: true,
+      reason:
+        "Blocked read: accessing paths outside the project requires explicit interactive permission or an allow rule.",
+    },
+    delegated: false,
+    path: outside,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_no_ui");
 });
 
 test("the WASM editor refuses a local policy that resolves outside Pi's trusted project", async (t) => {
@@ -476,7 +1730,7 @@ test("bundled Rust registration calls pi.on and registerCommand for delegated ca
   assert.deepEqual(wrongCall.render(80), []);
 
   const toolCallEvent = {
-    toolName: "read",
+    toolName: "edit",
     toolCallId: "native-tool-call",
     input: { path: "README.md" },
   };

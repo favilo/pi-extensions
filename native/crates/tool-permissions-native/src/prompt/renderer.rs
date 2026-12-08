@@ -71,7 +71,7 @@ pub(crate) fn create<'env>(
                 styled.call(FnArgs::from((style, text, width)))
             });
         }
-        render_review(ctx.env, &interaction, &model, &painter, &styled, width)
+        render_review(*ctx.env, &interaction, &model, &painter, &styled, width)
     })
 }
 
@@ -110,7 +110,7 @@ fn render_subcommands(
 }
 
 fn render_review(
-    env: &Env,
+    env: Env,
     interaction: &PromptInteraction,
     model: &PromptRenderModel,
     painter: &PromptPainter,
@@ -136,20 +136,20 @@ fn render_review(
             "Review permission preview above in terminal scrollback.".to_owned(),
         )?);
     } else {
-        lines.extend(painter.body.borrow_back(env)?.call(content_width)?);
+        lines.extend(painter.body.borrow_back(&env)?.call(content_width)?);
     }
     lines.push(String::new());
     let (mode, has_message) = if interaction.is_steering() {
         (
-            painter.editor_mode.borrow_back(env)?.call(())?,
-            painter.has_message.borrow_back(env)?.call(())?,
+            painter.editor_mode.borrow_back(&env)?.call(())?,
+            painter.has_message.borrow_back(&env)?.call(())?,
         )
     } else {
         (SteeringEditorMode::Plain, false)
     };
     let hints = interaction.render_hints(mode, model.can_save, has_message);
     if let Some(hint) = hints.steering {
-        lines.extend(painter.editor.borrow_back(env)?.call(content_width)?);
+        lines.extend(painter.editor.borrow_back(&env)?.call(content_width)?);
         lines.extend(style(PromptStyle::Dim, hint)?);
     }
     lines.extend(style(PromptStyle::Dim, hints.navigation)?);

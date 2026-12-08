@@ -1,10 +1,14 @@
 use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistrationResponse};
-use crate::tool_call::{ResultState, ToolCallId};
+use crate::tool_call::{
+    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, TuiPresenter, export, read_path,
+};
 use crate::{CONTRACT_VERSION, validate_nonce};
-use napi::bindgen_prelude::{Either, FnArgs, Function, JsObjectValue, Object, PromiseRaw, Unknown};
+use napi::bindgen_prelude::{
+    CallbackContext, Either, Either3, FnArgs, Function, JsObjectValue, Object, PromiseRaw, Unknown,
+};
 use napi::{Env, Error, JsValue, Result};
 use parking_lot::Mutex;
-use pi_api::{Bridge, NodeHost, OnCallback, ScopedPi};
+use pi_api::{Bridge, NodeHost, OnCallback, ProjectConfig, ScopedPi};
 use std::{rc::Rc, sync::Arc};
 
 pub struct RegistrationBridge<'env> {
@@ -13,11 +17,11 @@ pub struct RegistrationBridge<'env> {
 }
 
 impl<'env> RegistrationBridge<'env> {
-    pub fn new(env: &'env Env, pi: pi_api::Pi, bridge: Option<Object<'env>>) -> Result<Self> {
-        Ok(Self {
-            bridge: Bridge::new(env, pi, bridge)?,
+    pub fn new(env: &'env Env, pi: pi_api::Pi, bridge: Option<Object<'env>>) -> Self {
+        Self {
+            bridge: Bridge::new(env, pi, bridge),
             registrations: Vec::new(),
-        })
+        }
     }
 
     pub fn registrations(self) -> Vec<String> {
@@ -27,30 +31,68 @@ impl<'env> RegistrationBridge<'env> {
     pub fn register_tool_call(
         &mut self,
         is_active: impl Fn() -> bool + Clone + 'static,
+        project: Option<ProjectConfig>,
+        node: Rc<NodeHost>,
     ) -> Result<()> {
         let source = self
             .bridge
             .source()
             .ok_or_else(|| Error::from_reason("authorizeToolCall bridge is unavailable"))?;
         let callback = source.get_named_property::<Function<FnArgs<(Unknown<'static>, Unknown<'static>)>, Unknown<'static>>>("authorizeToolCall")?.create_ref()?;
+        let authorization = ToolAuthorization {
+            project,
+            node,
+            tui: TuiPresenter::from_bridge(source)?,
+        };
         let handler = self.bridge.env().create_function_from_closure(
             "rustToolPermissionsCall",
             move |ctx| {
                 if !is_active() {
-                    let mut denied = Object::new(ctx.env)?;
-                    denied.set_named_property("block", true)?;
-                    denied.set_named_property("reason", "Permission session is closed.")?;
-                    return PromiseRaw::resolve(ctx.env, Either::<Object, Unknown>::A(denied));
+                    return PromiseRaw::resolve(
+                        ctx.env,
+                        Either3::<Object, Unknown, ()>::A(blocked(
+                            *ctx.env,
+                            "Permission session is closed.",
+                        )?),
+                    );
                 }
                 let event: Object = ctx.get(0)?;
-                let valid_name = event
-                    .get_named_property::<String>("toolName")
-                    .is_ok_and(|name| !name.is_empty());
-                if !valid_name {
-                    let mut denied = Object::new(ctx.env)?;
-                    denied.set_named_property("block", true)?;
-                    denied.set_named_property("reason", "Invalid tool call.")?;
-                    return PromiseRaw::resolve(ctx.env, Either::<Object, Unknown>::A(denied));
+                match AuthorizationRoute::classify(&event)
+                    .unwrap_or(AuthorizationRoute::InvalidTool)
+                {
+                    AuthorizationRoute::InvalidTool => {
+                        return PromiseRaw::resolve(
+                            ctx.env,
+                            Either3::A(blocked(*ctx.env, "Invalid tool call.")?),
+                        );
+                    }
+                    AuthorizationRoute::ResultLookup => {
+                        let decision = if is_active() {
+                            Either3::C(())
+                        } else {
+                            Either3::A(blocked(*ctx.env, "Permission session is closed.")?)
+                        };
+                        return PromiseRaw::resolve(ctx.env, decision);
+                    }
+                    route
+                    @ (AuthorizationRoute::ResultExport | AuthorizationRoute::ReadPath(_)) => {
+                        if let Some(decision) = authorization.resolve_tool(
+                            *ctx.env,
+                            &event,
+                            ctx.get(1)?,
+                            route,
+                            is_active.clone(),
+                        )? {
+                            return Ok(decision);
+                        }
+                    }
+                    AuthorizationRoute::TransitionalAuthorization => {}
+                }
+                if !is_active() {
+                    return PromiseRaw::resolve(
+                        ctx.env,
+                        Either3::A(blocked(*ctx.env, "Permission session is closed.")?),
+                    );
                 }
                 let context: Unknown = ctx.get(1)?;
                 let result = callback
@@ -59,12 +101,12 @@ impl<'env> RegistrationBridge<'env> {
                 let active = is_active.clone();
                 let promise = PromiseRaw::resolve(ctx.env, result)?.then(move |settled| {
                     if active() {
-                        Ok(Either::B(settled.value))
+                        Ok(Either3::B(settled.value))
                     } else {
-                        let mut denied = Object::new(&settled.env)?;
-                        denied.set_named_property("block", true)?;
-                        denied.set_named_property("reason", "Permission session is closed.")?;
-                        Ok(Either::A(denied))
+                        Ok(Either3::A(blocked(
+                            settled.env,
+                            "Permission session is closed.",
+                        )?))
                     }
                 })?;
                 Ok(promise)
@@ -72,8 +114,9 @@ impl<'env> RegistrationBridge<'env> {
         )?;
         self.bridge
             .pi()
-            .on(self.bridge.env(), OnCallback::ToolCall, handler)?;
-        self.record(true, "tool_call")
+            .on(self.bridge.env(), OnCallback::ToolCall, &handler)?;
+        self.record(true, "tool_call");
+        Ok(())
     }
 
     fn bind_steering_input(
@@ -151,20 +194,118 @@ impl<'env> RegistrationBridge<'env> {
         })?;
         self.bridge
             .pi()
-            .on(self.bridge.env(), OnCallback::ToolResult, handler)?;
-        self.record(true, "tool_result")
+            .on(self.bridge.env(), OnCallback::ToolResult, &handler)?;
+        self.record(true, "tool_result");
+        Ok(())
     }
 
-    fn record(&mut self, registered: bool, label: &str) -> Result<()> {
+    fn record(&mut self, registered: bool, label: &str) {
         if registered {
             self.registrations.push(label.to_owned());
         }
-        Ok(())
     }
 }
 
+type ToolCallOutcome = Either3<Object<'static>, Unknown<'static>, ()>;
+
+struct ToolAuthorization {
+    project: Option<ProjectConfig>,
+    node: Rc<NodeHost>,
+    tui: Option<TuiPresenter>,
+}
+
+impl ToolAuthorization {
+    fn resolve_tool(
+        &self,
+        env: Env,
+        event: &Object,
+        context: Object<'static>,
+        route: AuthorizationRoute,
+        active: impl Fn() -> bool + Clone + 'static,
+    ) -> Result<Option<PromiseRaw<'static, ToolCallOutcome>>> {
+        let Some(project) = &self.project else {
+            return Ok(None);
+        };
+        let tui_available = self.tui.is_some();
+        let (decision, presentation_error) = match route {
+            AuthorizationRoute::ResultExport => (
+                export::authorize(env, &self.node, project, event, &context, tui_available)?,
+                "Could not present write permission review.",
+            ),
+            AuthorizationRoute::ReadPath(tool) => (
+                read_path::authorize(
+                    env,
+                    &self.node,
+                    project,
+                    event,
+                    &context,
+                    tui_available,
+                    tool,
+                )?,
+                "Could not present read permission review.",
+            ),
+            _ => return Ok(None),
+        };
+        match decision {
+            ToolDecision::Allow if active() => PromiseRaw::resolve(&env, Either3::C(())).map(Some),
+            ToolDecision::Deny(reason) => {
+                PromiseRaw::resolve(&env, Either3::A(blocked(env, &reason)?)).map(Some)
+            }
+            ToolDecision::Rpc(review) if active() => {
+                let pending = review.present(env, &context, Rc::clone(&self.node), active.clone());
+                finish_tool_review(env, pending, presentation_error, active).map(Some)
+            }
+            ToolDecision::Tui(review) if active() => {
+                let pending = self
+                    .tui
+                    .as_ref()
+                    .ok_or_else(|| Error::from_reason(presentation_error))
+                    .and_then(|tui| {
+                        tui.present(env, review, context, Rc::clone(&self.node), active.clone())
+                    });
+                finish_tool_review(env, pending, presentation_error, active).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn finish_tool_review(
+    env: Env,
+    pending: Result<PromiseRaw<'static, Option<String>>>,
+    presentation_error: &'static str,
+    active: impl Fn() -> bool + 'static,
+) -> Result<PromiseRaw<'static, ToolCallOutcome>> {
+    let Ok(confirmation) = pending else {
+        return PromiseRaw::resolve(&env, Either3::A(blocked(env, presentation_error)?));
+    };
+    confirmation
+        .then(move |reply| -> Result<ToolCallOutcome> {
+            if !active() {
+                return Ok(Either3::A(blocked(
+                    reply.env,
+                    "Permission session is closed.",
+                )?));
+            }
+            match reply.value {
+                Some(reason) => Ok(Either3::A(blocked(reply.env, &reason)?)),
+                None => Ok(Either3::C(())),
+            }
+        })?
+        .catch(move |error: CallbackContext<Unknown>| {
+            Ok(Either3::A(blocked(error.env, presentation_error)?))
+        })
+}
+
+fn blocked(env: Env, reason: &str) -> Result<Object<'static>> {
+    let mut denied = Object::new(&env)?;
+    denied.set_named_property("block", true)?;
+    denied.set_named_property("reason", reason)?;
+    Ok(denied)
+}
+
 pub fn register_callbacks(
-    env: &Env,
+    env: Env,
     request: NativeRegistrationRequest,
     pi: pi_api::Pi,
     bridge: Option<Object>,
@@ -176,9 +317,9 @@ pub fn register_callbacks(
     validate_nonce(&request.nonce)?;
 
     let node = Rc::new(NodeHost::from_host(&node_host)?);
-    let mut bridge = RegistrationBridge::new(env, pi, bridge)?;
+    let mut bridge = RegistrationBridge::new(&env, pi, bridge);
     let result_state = Arc::new(Mutex::new(ResultState::default()));
-    let scoped_pi = ScopedPi::new(env, bridge.bridge.pi())?;
+    let scoped_pi = ScopedPi::new(&env, bridge.bridge.pi())?;
     crate::interactive::editor::register(&scoped_pi, bridge.bridge.source(), Rc::clone(&node))?;
     scoped_pi.register_callback(crate::sample_callback::SampleCommand)?;
     let active_token = scoped_pi.is_active_check();
@@ -186,10 +327,8 @@ pub fn register_callbacks(
     scoped_pi.on_close(move || cleanup_state.lock().clear_on_session_shutdown())?;
     let shutdown = env.create_function_from_closure("closeNativePromptQueue", move |ctx| {
         let context: Object = ctx.get(1)?;
-        let session_id = context
-            .get_named_property::<String>("sessionId")
-            .unwrap_or_default();
-        Ok(crate::prompt::close(ctx.env, &session_id)?.to_unknown())
+        let session_id = ScopedPi::session_id(&context).unwrap_or_default();
+        Ok(crate::prompt::close(*ctx.env, &session_id)?.to_unknown())
     })?;
     scoped_pi.on_shutdown(&shutdown)?;
     let previews = crate::interactive::preview::register(
@@ -198,21 +337,26 @@ pub fn register_callbacks(
         bridge.bridge.source(),
     )?;
     let preview_registered = previews.is_some();
+    let startup_node = Rc::clone(&node);
     let startup = env.create_function_from_closure("toolPermissionsSessionStart", move |ctx| {
         let context: Object = ctx.get(1)?;
         if let Some(previews) = &previews {
             previews.bind_context(&context);
         }
-        crate::lifecycle_callbacks::notify_session_start(ctx.env, &context, &node)?;
+        crate::lifecycle_callbacks::notify_session_start(*ctx.env, &context, &startup_node)?;
         Ok(Object::new(ctx.env)?.to_unknown())
     })?;
-    scoped_pi.on(OnCallback::SessionStart, startup)?;
+    scoped_pi.on(OnCallback::SessionStart, &startup)?;
     bridge.registrations.push("session_start".to_owned());
-    bridge.register_tool_call(active_token.clone())?;
+    let project = bridge
+        .bridge
+        .source()
+        .and_then(|source| scoped_pi.project_config(&source).ok());
+    bridge.register_tool_call(active_token.clone(), project, node)?;
     bridge.register_tool_result(active_token, result_state)?;
     bridge.registrations.push("session_shutdown".to_owned());
     bridge.registrations.push("command:permissions".to_owned());
-    bridge.record(preview_registered, "entry_renderer:permission-preview")?;
+    bridge.record(preview_registered, "entry_renderer:permission-preview");
 
     Ok(NativeRegistrationResponse {
         version: CONTRACT_VERSION,

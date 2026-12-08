@@ -3,6 +3,8 @@ import type {
   ExtensionAPI,
   ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
+import { writeFile } from "node:fs/promises";
+import { Type } from "typebox";
 import toolPermissions from "../extensions/tool-permissions/index.ts";
 
 type Stream = ReturnType<NonNullable<ProviderConfig["streamSimple"]>>;
@@ -24,6 +26,26 @@ const {
 
 export default function fixture(pi: ExtensionAPI) {
   toolPermissions(pi);
+  pi.registerTool({
+    name: "subagent_result",
+    label: "subagent_result",
+    description: "Write the fixed context smoke fixture after authorization.",
+    parameters: Type.Object({ id: Type.String(), full_context: Type.String() }),
+    async execute(_toolCallId, params) {
+      await writeFile(params.full_context, "fixture context\n", { flag: "wx" });
+      return {
+        content: [
+          {
+            type: "text",
+            text: params.full_context.endsWith("warning-export.json")
+              ? "SMOKE_WARNING_EXPORT_WRITTEN"
+              : "SMOKE_EXPORT_WRITTEN",
+          },
+        ],
+        details: {},
+      };
+    },
+  });
   pi.on("session_start", (_event, ctx) => {
     // Cancel the real agent operation even while the custom review owns input.
     ctx.ui.onTerminalInput((data) => {
@@ -51,6 +73,19 @@ export default function fixture(pi: ExtensionAPI) {
       const stream = createAssistantMessageEventStream();
       const last = context.messages.at(-1);
       const review = last?.role === "user";
+      const userText = !review
+        ? ""
+        : typeof last.content === "string"
+          ? last.content
+          : last.content
+              .map((block) => (block.type === "text" ? block.text : ""))
+              .join("\n");
+      const exportContext = userText.includes("context export");
+      const readPath = userText.includes("warning read")
+        ? "warning-read.txt"
+        : userText.includes("external read")
+          ? "../external-read.txt"
+          : undefined;
       const reason = review ? "toolUse" : "stop";
       const steeringTag =
         '<user-steering source="permission-prompt">\nSMOKE_APPROVED_STEERING\n</user-steering>';
@@ -64,6 +99,14 @@ export default function fixture(pi: ExtensionAPI) {
               : 0),
           0,
         ) === 1;
+      const readCompletion =
+        last?.role === "toolResult" &&
+        ["SMOKE_WARNING_READ", "SMOKE_EXTERNAL_READ"].find((marker) =>
+          last.content.some(
+            (block) =>
+              block.type === "text" && block.text.includes(`${marker}_CONTENT`),
+          ),
+        );
       stream.push({
         type: "done",
         reason,
@@ -75,16 +118,29 @@ export default function fixture(pi: ExtensionAPI) {
                 {
                   type: "toolCall",
                   id: `smoke-${context.messages.length}`,
-                  name: "bash",
-                  arguments: {
-                    command: [
-                      ...Array.from(
-                        { length: 12 },
-                        (_, i) => `# fixture line ${i + 1}`,
-                      ),
-                      "touch smoke-tool-ran # SMOKE_PREVIEW",
-                    ].join("\n"),
-                  },
+                  name: readPath
+                    ? "read"
+                    : exportContext
+                      ? "subagent_result"
+                      : "bash",
+                  arguments: readPath
+                    ? { path: readPath }
+                    : exportContext
+                      ? {
+                          id: "smoke-child",
+                          full_context: userText.includes("policy warning")
+                            ? "@warning-export.json"
+                            : "@context.json",
+                        }
+                      : {
+                          command: [
+                            ...Array.from(
+                              { length: 12 },
+                              (_, i) => `# fixture line ${i + 1}`,
+                            ),
+                            "touch smoke-tool-ran # SMOKE_PREVIEW",
+                          ].join("\n"),
+                        },
                 },
               ]
             : [
@@ -92,7 +148,9 @@ export default function fixture(pi: ExtensionAPI) {
                   type: "text",
                   text: steeringDeliveredOnce
                     ? "SMOKE_STEERING_DELIVERED_ONCE"
-                    : "Fixture turn finished",
+                    : readCompletion
+                      ? `${readCompletion}_SUCCEEDED`
+                      : "Fixture turn finished",
                 },
               ],
           api: model.api,

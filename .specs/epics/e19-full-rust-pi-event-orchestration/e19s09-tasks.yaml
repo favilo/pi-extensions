@@ -18,9 +18,31 @@ tasks:
     risk: P0
     security: high
     status: todo
+    evidence: >-
+      Partial. Rust owns audit storage, path-trust filesystem calls, rule persistence,
+      permissions editor target policy, subagent export decisions, and read path
+      resolution, configured, and path-trust denials. Headless scoped and path
+      diagnostics block before configured or implicit allows (5480c580).
+      Rust also owns explicit, implicit, and YOLO read allows and ordinary headless
+      external denial (2f8c8a45), plus recognized interactive diagnostics and
+      external read review routing (b3adb91b). Rust handles ECMAScript-only read
+      patterns and POSIX root containment (f2f466dc, e8d1fbe1). Mixed-field
+      rules stay native when the Rust precheck has the same outcome in any
+      field order. Ordinary grep, find, and ls calls share the native read
+      policy and retain their own review and audit labels. Canonical drive paths
+      outside trusted project scope use the host relative-path operation.
+      Confirm-only contexts with a session identity use the native queue even
+      without an RPC mode label. Unresolved TOML, genuinely order-dependent
+      rules, and contexts without the required UI or session data still delegate.
+      Windows-specific parity work is user-deferred; its fallback remains.
   - id: 3
     description: Remove superseded policy-bearing TypeScript bridge callbacks after parity verification.
     verify: npm run check
     risk: P0
     security: high
     status: todo
+    evidence: >-
+      Partial. Migrated export and read preparation and settlement; the temporary
+      shared TUI presenter and authorization, steering, and preview bridge callbacks remain.
+      Do not mark passing until the remaining authorization routes and callback
+      removal pass parity verification.

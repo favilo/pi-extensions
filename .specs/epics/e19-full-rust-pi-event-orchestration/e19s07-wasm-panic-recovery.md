@@ -42,7 +42,8 @@ Introducing unsafe lifetime extensions, claiming `catch_unwind` works on panic-a
 ## 9. Dependencies
 
 - e19s01 session-scoped callback lifecycle.
-- e19s03 and e19s04 direct registration and authorization boundaries, or an equivalent explicit seam for testing them.
+- e19s04 supplies the Rust-owned registration and authorization seam. The cancelled e19s03 is not a prerequisite.
+- Run after [e19s06](e19s06-loader-only-typescript-entrypoint.md) so the fault tests exercise the final production handoff, with no TypeScript policy fallback.
 - Existing NAPI WASM build and Node test runner.
 
 ## 10. Assumptions

@@ -95,10 +95,10 @@ impl EnvironmentRegistry {
     }
 
     fn remove(&self, key: usize, id: EnvironmentId) {
-        if let Ok(mut live) = self.live.lock() {
-            if live.get(&key) == Some(&id) {
-                live.remove(&key);
-            }
+        if let Ok(mut live) = self.live.lock()
+            && live.get(&key) == Some(&id)
+        {
+            live.remove(&key);
         }
     }
 }
@@ -245,12 +245,24 @@ impl<T> PromptQueue<T> {
 static NATIVE_PROMPT_QUEUE: LazyLock<Mutex<PromptQueue<QueuedPrompt>>> =
     LazyLock::new(|| Mutex::new(PromptQueue::default()));
 
-pub fn close(env: &Env, session_id: &str) -> NapiResult<PromiseRaw<'static, ()>> {
-    let environment = environment_id(env)?;
+pub fn close(env: Env, session_id: &str) -> NapiResult<PromiseRaw<'static, ()>> {
+    release_matching(env, |prompt| prompt.session_id == session_id)?;
+    PromiseRaw::resolve(&env, ())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PromptHandle(PromptId);
+
+impl PromptHandle {
+    pub(crate) fn cancel(self, env: Env) -> NapiResult<()> {
+        release_matching(env, |prompt| prompt.id == self.0)
+    }
+}
+
+fn release_matching(env: Env, matches: impl Fn(&QueuedPrompt) -> bool) -> NapiResult<()> {
+    let environment = environment_id(&env)?;
     let (released, open_next_prompt) = match NATIVE_PROMPT_QUEUE.lock() {
-        Ok(mut queue) if queue.environment == Some(environment) => {
-            queue.close_matching(|prompt| prompt.session_id == session_id)
-        }
+        Ok(mut queue) if queue.environment == Some(environment) => queue.close_matching(matches),
         Ok(_) => (Vec::new(), false),
         Err(_) => return Err(Error::from_reason("native prompt queue lock poisoned")),
     };
@@ -261,14 +273,22 @@ pub fn close(env: &Env, session_id: &str) -> NapiResult<PromiseRaw<'static, ()>>
     if open_next_prompt {
         open_next(env)?;
     }
-    PromiseRaw::resolve(env, ())
+    Ok(())
 }
 
 pub fn decide<'env>(
     env: &'env Env,
     request: PromptQueueRequest,
-    present: Function<'env, String, Promise<PromptQueueResolution>>,
+    present: &Function<'env, String, Promise<PromptQueueResolution>>,
 ) -> NapiResult<Object<'env>> {
+    submit(env, request, present).map(|(promise, _)| promise)
+}
+
+pub(crate) fn submit<'env>(
+    env: &'env Env,
+    request: PromptQueueRequest,
+    present: &Function<'env, String, Promise<PromptQueueResolution>>,
+) -> NapiResult<(Object<'env>, PromptHandle)> {
     validate(&request).map_err(|error| Error::from_reason(error.to_string()))?;
     let environment = environment_id(env)?;
     let id = PromptId(
@@ -290,9 +310,9 @@ pub fn decide<'env>(
         .map_err(|error| Error::from_reason(error.to_string()))?
         == QueuePosition::Active;
     if should_open {
-        open_next(env)?;
+        open_next(*env)?;
     }
-    Ok(promise)
+    Ok((promise, PromptHandle(id)))
 }
 
 fn cleanup_environment((key, environment): (usize, EnvironmentId)) {
@@ -305,7 +325,7 @@ fn cleanup_environment((key, environment): (usize, EnvironmentId)) {
 }
 
 fn persistent_present(
-    present: Function<'_, String, Promise<PromptQueueResolution>>,
+    present: &Function<'_, String, Promise<PromptQueueResolution>>,
 ) -> NapiResult<PresenterRef> {
     present
         .build_threadsafe_function::<String>()
@@ -313,8 +333,8 @@ fn persistent_present(
         .build()
 }
 
-fn open_next(env: &Env) -> NapiResult<()> {
-    let current_environment = environment_id(env)?;
+fn open_next(env: Env) -> NapiResult<()> {
+    let current_environment = environment_id(&env)?;
     let Some(active) = ({
         let mut queue = NATIVE_PROMPT_QUEUE
             .lock()
@@ -327,7 +347,7 @@ fn open_next(env: &Env) -> NapiResult<()> {
         return Ok(());
     };
     let tool_call_id = active.request.tool_call_id.clone();
-    if active.environment != environment_id(env)? {
+    if active.environment != environment_id(&env)? {
         NATIVE_PROMPT_QUEUE
             .lock()
             .expect("native prompt queue lock poisoned")
@@ -381,7 +401,7 @@ fn settle_active(
     };
     completed.deferred.resolve(Box::new(move |env| {
         if environment_id(&env)? == environment {
-            open_next(&env)?;
+            open_next(env)?;
         }
         Ok(response)
     }));

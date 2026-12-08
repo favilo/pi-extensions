@@ -38,6 +38,7 @@ pub enum OnCallback {
 
 impl OnCallback {
     /// The event string the TypeScript `pi.on` implementation matches.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ProjectTrust => "project_trust",

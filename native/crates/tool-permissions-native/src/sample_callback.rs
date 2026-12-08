@@ -16,7 +16,7 @@ struct TracerEvent {
 }
 
 impl TracerEvent {
-    fn parse(event_type: String, name: Option<String>) -> std::result::Result<Self, TracerError> {
+    fn parse(event_type: &str, name: Option<String>) -> std::result::Result<Self, TracerError> {
         if event_type != "session_info_changed" {
             return Err(TracerError::InvalidEvent);
         }
@@ -54,7 +54,7 @@ impl Callback for Tracer {
                 .create_function_from_closure("toolPermissionsTracer", move |ctx| {
                     let event: Object = ctx.get(0)?;
                     let event = TracerEvent::parse(
-                        event.get_named_property("type")?,
+                        &event.get_named_property::<String>("type")?,
                         event.get_named_property("name")?,
                     )
                     .map_err(|error| Error::from_reason(error.to_string()))?;
@@ -63,7 +63,7 @@ impl Callback for Tracer {
                         .then(move |_| dispatch(event))?
                         .to_unknown())
                 })?;
-        pi.on(OnCallback::SessionInfoChanged, handler)
+        pi.on(OnCallback::SessionInfoChanged, &handler)
     }
 }
 
@@ -83,7 +83,7 @@ impl Callback for SampleCommand {
         pi.register_command(
             "registration-sample",
             "Test Rust command registration",
-            handler,
+            &handler,
         )
     }
 }

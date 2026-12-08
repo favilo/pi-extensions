@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { NativeNodeHost } from "./node-host.ts";
+import type { PermissionContext, PermissionResult } from "./index.ts";
 import type { PromptInteraction } from "./native-prompt-queue.ts";
 import type { NativeProjectConfig } from "./pi-project-config.ts";
 import {
@@ -23,11 +24,41 @@ type NativeRegistrationHost = Pick<
   "on" | "registerCommand" | "registerEntryRenderer"
 >;
 
+type NativeDestinationReview = {
+  toolCallId: string;
+  cwd: string;
+  path: string;
+  title: string;
+  stickyHeader?: string;
+  toolName?: "read" | "grep" | "find" | "ls" | "write";
+  inputJson?: string;
+  body: string;
+  suggestedPattern: string;
+};
+
+type NativePolicyWarning = {
+  toolCallId: string;
+  cwd: string;
+  path: string;
+  title: string;
+  body: string;
+  diagnostic: string;
+  toolName?: "read";
+};
+
+export type NativePermissionReview =
+  NativeDestinationReview | NativePolicyWarning;
+
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
   /** Temporary host boundary for UI, filesystem, and Pi-specific authorization behavior. */
   authorizeToolCall?(event: unknown, context: unknown): unknown;
+  /** Temporary adapter for presenting a review already prepared by Rust. */
+  presentPermissionReview?(
+    review: NativePermissionReview,
+    context: PermissionContext,
+  ): Promise<PermissionResult>;
   trackPermissionPreview?(
     toolCallId: string,
     review: PromptInteraction,

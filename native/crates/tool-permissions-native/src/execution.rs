@@ -84,21 +84,20 @@ fn host_error_message(value: &Unknown) -> String {
     if matches!(value.get_type(), Ok(ValueType::Object)) {
         // SAFETY: `Unknown::cast` requires the JavaScript type to match `Object`.
         // `get_type()` just reported `ValueType::Object` for this value.
-        if let Ok(object) = unsafe { value.cast::<Object>() } {
-            if let Ok(message) = object.get_named_property::<String>("message") {
-                if !message.is_empty() {
-                    return message;
-                }
-            }
+        if let Ok(object) = unsafe { value.cast::<Object>() }
+            && let Ok(message) = object.get_named_property::<String>("message")
+            && !message.is_empty()
+        {
+            return message;
         }
     }
     if matches!(value.get_type(), Ok(ValueType::String)) {
         // SAFETY: `Unknown::cast` requires the JavaScript type to match `String`.
         // `get_type()` just reported `ValueType::String` for this value.
-        if let Ok(text) = unsafe { value.cast::<String>() } {
-            if !text.is_empty() {
-                return text;
-            }
+        if let Ok(text) = unsafe { value.cast::<String>() }
+            && !text.is_empty()
+        {
+            return text;
         }
     }
     "host execution failed".to_owned()
@@ -121,13 +120,13 @@ pub fn sequence(
 }
 
 pub fn execute<'env>(
-    env: &Env,
+    env: Env,
     request: ToolExecutionRequest,
-    host: Function<'env, FnArgs<(String, String)>, PromiseRaw<'env, String>>,
+    host: &Function<'_, FnArgs<(String, String)>, PromiseRaw<'env, String>>,
 ) -> NapiResult<PromiseRaw<'env, ToolExecutionResponse>> {
     let request =
         match decide_execution(request).map_err(|error| Error::from_reason(error.to_string()))? {
-            ExecutionDecision::Skip(response) => return PromiseRaw::resolve(env, response),
+            ExecutionDecision::Skip(response) => return PromiseRaw::resolve(&env, response),
             ExecutionDecision::Run(request) => request,
         };
     let pending = match host.call(FnArgs::from((
@@ -137,7 +136,7 @@ pub fn execute<'env>(
         Ok(pending) => pending,
         Err(error) => {
             return PromiseRaw::resolve(
-                env,
+                &env,
                 response(request, HostOutcome::Failure(error.to_string())),
             );
         }

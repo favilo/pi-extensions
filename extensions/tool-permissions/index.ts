@@ -68,6 +68,7 @@ import {
   hasNativeRegistration,
   registerNativeToolPermissionsCallbacks,
   type NativeRegistrationBridge,
+  type NativePermissionReview,
 } from "./native-registration-loader.ts";
 import { fatalNativeEngineUnavailable } from "./native-load-fatal.ts";
 import type {
@@ -2398,28 +2399,37 @@ async function handleUnknownToolPermission(
   if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
 }
 
-async function handleRegisteredToolCall(
-  event: any,
-  extensionContext: any,
-  pi: ExtensionAPI,
-  steering: {
-    recordSteering(id: string, text: string): boolean;
-    discardSteering(id: string): boolean;
-    trackPermissionPreview(
-      id: string,
-      review: PromptInteraction,
-    ): number | null;
-  },
-): Promise<ToolCallEventResult> {
-  // Bind the pi tool-call identity to this invocation so prompts and
-  // steering messages can reference the exact call.
-  const ctx = {
-    ...extensionContext,
-    toolCallId: event.toolCallId,
+type RegistrationSteering = {
+  recordSteering(id: string, text: string): boolean;
+  discardSteering(id: string): boolean;
+  trackPermissionPreview(id: string, review: PromptInteraction): number | null;
+};
+
+function registeredPermissionContext(
+  context: PermissionContext,
+  toolCallId: string,
+  steering: RegistrationSteering,
+): PermissionContext {
+  return {
+    ...context,
+    toolCallId,
     recordNativeSteering: steering.recordSteering,
     discardNativeSteering: steering.discardSteering,
     trackNativePreview: steering.trackPermissionPreview,
   };
+}
+
+async function handleRegisteredToolCall(
+  event: any,
+  extensionContext: PermissionContext,
+  pi: ExtensionAPI,
+  steering: RegistrationSteering,
+): Promise<ToolCallEventResult> {
+  const ctx = registeredPermissionContext(
+    extensionContext,
+    event.toolCallId,
+    steering,
+  );
   // Child sessions expose this bridge as their only tool. Its payload is
   // authorized by the parent boundary, so the child-side policy must not
   // intercept it as an unknown standalone tool.
@@ -2464,19 +2474,65 @@ async function handleRegisteredToolCall(
   }
 
   if (event.toolName === "subagent_result") {
-    if (
-      typeof (event.input as Record<string, unknown>)?.full_context === "string"
-    ) {
-      return handleSubagentResultExportPermission(
-        event.input as SubagentResultExportInput,
-        ctx,
-        pi,
-      );
-    }
-    return undefined;
+    // Rust only delegates result requests that may write a context export.
+    return handleSubagentResultExportPermission(
+      event.input as SubagentResultExportInput,
+      ctx,
+      pi,
+    );
   }
 
   return handleUnknownToolPermission(event.toolName, event.input, ctx, pi);
+}
+
+function presentRegisteredPermissionReview(
+  pi: ExtensionAPI,
+  review: NativePermissionReview,
+  context: PermissionContext,
+  steering: RegistrationSteering,
+): Promise<PermissionResult> {
+  const ctx = registeredPermissionContext(
+    { ...context, cwd: review.cwd },
+    review.toolCallId,
+    steering,
+  );
+  if ("diagnostic" in review) {
+    return askScrollablePermission(
+      pi,
+      ctx,
+      {
+        actor: { kind: "main" },
+        toolName: review.toolName ?? "permissions",
+        input: { path: review.path, diagnostic: review.diagnostic },
+        cwd: review.cwd,
+        toolCallId: review.toolName ? review.toolCallId : undefined,
+      },
+      review.title,
+      review.body,
+    );
+  }
+  const toolName = review.toolName ?? "write";
+  return askScrollablePermission(
+    pi,
+    ctx,
+    {
+      actor: { kind: "main" },
+      toolName,
+      input: review.inputJson
+        ? JSON.parse(review.inputJson)
+        : { path: review.path },
+      cwd: review.cwd,
+      toolCallId: review.toolCallId,
+    },
+    review.title,
+    review.body,
+    {
+      toolName,
+      suggestedRule: { path: review.suggestedPattern },
+      subject: review.path,
+    },
+    review.stickyHeader,
+  );
 }
 
 export default function toolPermissionPolicy(pi: ExtensionAPI) {
@@ -2511,7 +2567,9 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
         renderText: (text, width) => new Text(text, 0, 0).render(width),
       },
       authorizeToolCall: (event, ctx) =>
-        handleRegisteredToolCall(event, ctx, pi, steering),
+        handleRegisteredToolCall(event, ctx as PermissionContext, pi, steering),
+      presentPermissionReview: (review, ctx) =>
+        presentRegisteredPermissionReview(pi, review, ctx, steering),
     } satisfies NativeRegistrationBridge),
     registrationNodeHost,
   );

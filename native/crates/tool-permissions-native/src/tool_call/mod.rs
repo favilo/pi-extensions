@@ -1,4 +1,24 @@
-use std::collections::HashMap;
+mod authorization;
+pub(crate) mod export;
+mod export_review;
+mod export_rpc;
+mod export_tui;
+pub(crate) mod read_path;
+mod scope;
+
+pub(crate) use authorization::AuthorizationRoute;
+pub(crate) use export_review::DestinationReview;
+pub(crate) use export_rpc::RpcReview;
+pub(crate) use export_tui::TuiPresenter;
+use std::{borrow::Cow, collections::HashMap};
+
+pub(crate) enum ToolDecision {
+    Allow,
+    Deny(Cow<'static, str>),
+    Rpc(RpcReview),
+    Tui(export_tui::TuiReview),
+    Delegate,
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("tool-call id is empty")]

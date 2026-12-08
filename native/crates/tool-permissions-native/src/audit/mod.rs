@@ -59,13 +59,13 @@ fn record_line(request: &AuditWriteRequest) -> String {
     insert_actor(&mut record, request);
     record.insert("decision".into(), Value::String(request.decision.clone()));
     record.insert("cwd".into(), Value::String(request.cwd.clone()));
-    insert_text(&mut record, "path", &request.path);
-    insert_text(&mut record, "command", &request.command);
-    insert_text(&mut record, "subcommand", &request.subcommand);
-    insert_text(&mut record, "pattern", &request.pattern);
-    insert_text(&mut record, "scope", &request.scope);
-    insert_text(&mut record, "reason", &request.reason);
-    insert_text(&mut record, "steering", &request.steering);
+    insert_text(&mut record, "path", request.path.as_deref());
+    insert_text(&mut record, "command", request.command.as_deref());
+    insert_text(&mut record, "subcommand", request.subcommand.as_deref());
+    insert_text(&mut record, "pattern", request.pattern.as_deref());
+    insert_text(&mut record, "scope", request.scope.as_deref());
+    insert_text(&mut record, "reason", request.reason.as_deref());
+    insert_text(&mut record, "steering", request.steering.as_deref());
     format!("{}\n", Value::Object(record))
 }
 
@@ -76,14 +76,14 @@ fn insert_actor(record: &mut Map<String, Value>, request: &AuditWriteRequest) {
     let mut actor = Map::new();
     actor.insert("kind".into(), Value::String(kind.clone()));
     if kind == "child" {
-        insert_text(&mut actor, "childId", &request.child_id);
+        insert_text(&mut actor, "childId", request.child_id.as_deref());
     }
     record.insert("actor".into(), Value::Object(actor));
 }
 
-fn insert_text(record: &mut Map<String, Value>, key: &str, value: &Option<String>) {
+fn insert_text(record: &mut Map<String, Value>, key: &str, value: Option<&str>) {
     if let Some(text) = value {
-        record.insert(key.into(), Value::String(text.clone()));
+        record.insert(key.into(), Value::String(text.to_owned()));
     }
 }
 

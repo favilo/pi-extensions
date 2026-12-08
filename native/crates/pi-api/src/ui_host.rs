@@ -17,6 +17,11 @@ type Custom = FunctionRef<FnArgs<(CustomComponentFactory,)>, HostCustomPrompt>;
 type Notify = FunctionRef<FnArgs<(String, String)>, ()>;
 type EditorComponent = FunctionRef<(), HostEditorComponent>;
 type DrawText = FnArgs<(String, u32)>;
+type BindConfirmation<'env> = Function<
+    'env,
+    FnArgs<(Object<'env>, String, String, Object<'env>)>,
+    Function<'env, (), PromiseRaw<'env, bool>>,
+>;
 
 /// Draws prepared text using Pi's terminal width and styling rules.
 pub struct TextRenderer(FunctionRef<DrawText, Vec<String>>);
@@ -54,6 +59,9 @@ pub struct Ui {
 
 impl Ui {
     /// Invoke confirmation without requiring TUI-only capabilities on RPC hosts.
+    ///
+    /// # Errors
+    /// Pi cannot invoke confirmation or return a confirmation promise.
     pub fn request_confirmation(
         ui: Object,
         title: String,
@@ -65,11 +73,31 @@ impl Ui {
         confirm.apply(ui, FnArgs::from((title, body, options)))
     }
 
+    /// Bind a confirmation and its arguments for later presentation on the current host.
+    ///
+    /// # Errors
+    /// Returns an error when Pi's confirmation callback cannot be bound.
+    pub fn prepare_confirmation(
+        ui: Object,
+        title: String,
+        body: String,
+        options: Object,
+    ) -> Result<FunctionRef<(), PromiseRaw<'static, bool>>> {
+        let confirm: Function<FnArgs<(String, String, Object)>, PromiseRaw<bool>> =
+            ui.get_named_property("confirm")?;
+        let bind: BindConfirmation<'_> = confirm.get_named_property("bind")?;
+        bind.apply(confirm, FnArgs::from((ui, title, body, options)))?
+            .create_ref()
+    }
+
     /// Captures all interactive capabilities when this session supplies a UI.
     ///
     /// `None` means the host has no interactive UI. A partially implemented UI
     /// is invalid and returns a typed capability error rather than silently
     /// degrading a permission prompt.
+    ///
+    /// # Errors
+    /// An interactive UI is present but does not provide the required callbacks.
     pub fn from_session(session_context: &Object) -> Result<Option<Self>> {
         if !session_context
             .get_named_property::<bool>("hasUI")
@@ -89,6 +117,8 @@ impl Ui {
         }))
     }
 
+    /// # Errors
+    /// Pi cannot invoke its confirmation callback.
     pub fn confirm(
         &self,
         env: &Env,
@@ -101,11 +131,16 @@ impl Ui {
             .call((title.to_owned(), body.to_owned(), options))
     }
 
+    /// # Errors
+    /// Pi cannot invoke the component factory through its UI.
     pub fn custom(&self, env: &Env, factory: CustomComponentFactory) -> Result<HostCustomPrompt> {
         self.custom.borrow_back(env)?.call(FnArgs::from((factory,)))
     }
 
     /// Present a component factory created on the current JavaScript thread.
+    ///
+    /// # Errors
+    /// The factory cannot be marshalled or the UI cannot present it.
     pub fn custom_factory<Args, Return>(
         &self,
         env: &Env,
@@ -121,10 +156,14 @@ impl Ui {
         self.custom(env, arguments.get_named_property("factory")?)
     }
 
+    /// # Errors
+    /// Pi cannot supply its current editor component.
     pub fn editor_component(&self, env: &Env) -> Result<HostEditorComponent> {
         self.editor_component.borrow_back(env)?.call(())
     }
 
+    /// # Errors
+    /// Pi cannot display the notification.
     pub fn notify(&self, env: &Env, message: &str, level: &str) -> Result<()> {
         self.notify
             .borrow_back(env)?

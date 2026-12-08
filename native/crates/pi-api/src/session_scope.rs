@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use parking_lot::Mutex;
 
 use napi::bindgen_prelude::{
-    Either, FnArgs, Function, FunctionRef, JsObjectValue, PromiseRaw, Unknown,
+    Either, FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
 };
 use napi::{Env, JsValue, Result};
 
@@ -11,6 +11,8 @@ use crate::{OnCallback, Pi};
 
 /// A Rust callback that registers its handlers through a session facade.
 pub trait Callback: Sized + 'static {
+    /// # Errors
+    /// The callback cannot bind or register its required host capabilities.
     fn register(self, pi: &ScopedPi<'_>) -> Result<()>;
 }
 
@@ -111,6 +113,29 @@ pub struct ScopedPi<'a> {
 }
 
 impl<'a> ScopedPi<'a> {
+    /// Read the session identity from Pi's callback context.
+    ///
+    /// # Errors
+    /// Returns an error if neither context shape can supply the session ID.
+    pub fn session_id(context: &Object<'_>) -> Result<String> {
+        if let Ok(id) = context.get_named_property::<String>("sessionId")
+            && !id.is_empty()
+        {
+            return Ok(id);
+        }
+        let manager: Object = context.get_named_property("sessionManager")?;
+        let get_id: Function<(), String> = manager.get_named_property("getSessionId")?;
+        let id = get_id.apply(manager, ())?;
+        if id.is_empty() {
+            return Err(napi::Error::from_reason(
+                "Permission prompt session identity is unavailable.",
+            ));
+        }
+        Ok(id)
+    }
+
+    /// # Errors
+    /// Pi cannot register shutdown or the session closes during registration.
     pub fn new(env: &'a Env, pi: &'a Pi) -> Result<Self> {
         let token = SessionToken::default();
         let shutdown_token = token.clone();
@@ -128,7 +153,7 @@ impl<'a> ScopedPi<'a> {
             }
             Ok(Either::A(closed))
         })?;
-        pi.on(env, OnCallback::SessionShutdown, handler)?;
+        pi.on(env, OnCallback::SessionShutdown, &handler)?;
         token.ensure_active()?;
         Ok(Self {
             env,
@@ -151,6 +176,8 @@ impl<'a> ScopedPi<'a> {
         Ok(())
     }
 
+    /// # Errors
+    /// The session is closed or the callback cannot register.
     pub fn register_callback<T: Callback>(&self, callback: T) -> Result<()> {
         self.token.ensure_active()?;
         if let Err(error) = callback.register(self) {
@@ -174,6 +201,7 @@ impl<'a> ScopedPi<'a> {
         move || token.ensure_active().is_ok()
     }
 
+    #[must_use]
     pub fn env(&self) -> &'a Env {
         self.env
     }
@@ -224,12 +252,18 @@ impl<'a> ScopedPi<'a> {
     }
 
     /// Read the working directory from the live Pi command context.
+    ///
+    /// # Errors
+    /// The session is closed or the context does not supply a working directory.
     pub fn cwd(&self, context: &napi::bindgen_prelude::Object) -> Result<String> {
         self.token.ensure_active()?;
         context.get_named_property("cwd")
     }
 
     /// Ask Pi whether project-local trust is active for this context.
+    ///
+    /// # Errors
+    /// The session is closed or the context cannot answer the trust query.
     pub fn is_project_trusted(&self, context: &napi::bindgen_prelude::Object) -> Result<bool> {
         self.token.ensure_active()?;
         let callback: Function<(), bool> = context.get_named_property("isProjectTrusted")?;
@@ -251,10 +285,12 @@ impl<'a> ScopedPi<'a> {
         self.token.guarded_callback(action)
     }
 
+    /// # Errors
+    /// The handler cannot be retained or registered with Pi.
     pub fn on(
         &self,
         event: OnCallback,
-        handler: Function<'a, FnArgs<(Unknown<'static>, Unknown<'static>)>, Unknown<'static>>,
+        handler: &Function<'a, FnArgs<(Unknown<'static>, Unknown<'static>)>, Unknown<'static>>,
     ) -> Result<()> {
         let handler = handler.create_ref()?;
         let token = self.token.clone();
@@ -273,14 +309,16 @@ impl<'a> ScopedPi<'a> {
                     .borrow_back(ctx.env)?
                     .call(FnArgs::from((event, context)))
             })?;
-        self.pi.on(self.env, event, guarded)
+        self.pi.on(self.env, event, &guarded)
     }
 
+    /// # Errors
+    /// The handler cannot be retained or the command cannot be registered with Pi.
     pub fn register_command<Return>(
         &self,
         name: &str,
         description: &str,
-        handler: Function<'a, FnArgs<(Unknown<'static>, Unknown<'static>)>, Return>,
+        handler: &Function<'a, FnArgs<(Unknown<'static>, Unknown<'static>)>, Return>,
     ) -> Result<()>
     where
         Return: napi::bindgen_prelude::FromNapiValue + napi::bindgen_prelude::ToNapiValue + 'static,
