@@ -11,6 +11,8 @@ engine and preserve ECMAScript-only patterns, such as lookbehind and
 backreferences, through the host `RegExp` engine where needed. The host performs
 regex operations only; Rust owns permission decisions, precedence, and audit.
 
+[e19s10](epics/e19-full-rust-pi-event-orchestration/e19s10-review-regress-regex-compatibility.md) will review `regress` as a replacement for the host regex fallback. That review does not change the policy dialect.
+
 Treat a Rust-only dialect as a separate policy-format change. Before removing
 compatibility, identify rules that use ECMAScript-only syntax or match
 differently between engines. Provide a way to validate and migrate those rules,

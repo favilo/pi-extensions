@@ -35,6 +35,9 @@ tasks:
       without an RPC mode label. Unresolved TOML, genuinely order-dependent
       rules, and contexts without the required UI or session data still delegate.
       Windows-specific parity work is user-deferred; its fallback remains.
+      Ordinary writes now resolve their target and evaluate complete arguments
+      in Rust, including configured denies before YOLO. Interactive content
+      preview and edit preflight still use the transitional handler.
   - id: 3
     description: Remove superseded policy-bearing TypeScript bridge callbacks after parity verification.
     verify: npm run check

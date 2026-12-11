@@ -1,6 +1,6 @@
 //! Classifies registered tool calls before dispatching authorization.
 
-use super::export_review::ReviewTool;
+use super::review::ReviewTool;
 use napi::bindgen_prelude::{JsObjectValue, Object, Unknown};
 use napi::{JsValue, Result, ValueType};
 
@@ -10,6 +10,7 @@ pub(crate) enum AuthorizationRoute {
     ResultLookup,
     ResultExport,
     ReadPath(ReviewTool),
+    WritePath,
     TransitionalAuthorization,
 }
 
@@ -24,6 +25,7 @@ impl AuthorizationRoute {
             "grep" => Ok(Self::ReadPath(ReviewTool::Grep)),
             "find" => Ok(Self::ReadPath(ReviewTool::Find)),
             "ls" => Ok(Self::ReadPath(ReviewTool::Ls)),
+            "write" => Ok(Self::WritePath),
             "subagent_result" => Ok(if requests_file_export(event)? {
                 Self::ResultExport
             } else {

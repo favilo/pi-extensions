@@ -32,10 +32,12 @@ The Rust registration bridge still carries TypeScript callbacks that mix host OS
 - Rust owns ordinary path authorization for `read`, `grep`, `find`, and `ls`. All four tools use `permissions.read` and keep their own name in prompts, denials, and audit records. Configured decisions use the canonical path and the remaining tool arguments. Trusted project policy takes precedence over user policy. Rust prepares and settles RPC, TUI, and plain confirmation reviews. A context with `ui.confirm` can use the native confirmation queue even if it has no RPC label. The TUI still uses the shared TypeScript presenter for rich interaction, rule saves, and steering.
 - Rust handles ECMAScript-only read regexes through the typed host `RegExp`, including mixed-field rules whose Rust precheck has the same outcome in any field order. Rust preserves legacy containment at the POSIX filesystem root and uses Node's `relative` for canonical drive-letter paths outside a trusted project scope. This does not change path resolution or establish full Windows parity. UNC paths, trusted non-POSIX containment, unresolved TOML differences, genuinely order-dependent rule evaluation, and unsupported presentation contexts still delegate.
 
+- Rust owns ordinary write decisions, including new-file path resolution and configured content denies before YOLO. Read and write authorization share canonical arguments and auditing under `tool_call::path`. RPC and TUI presentation live under `tool_call::review`.
+
 ## Remaining work
 
 1. Resolve the remaining read-family policy fallbacks (TOML dialect differences and order-dependent mixed-field rules) before removing delegation. Keep the fallback when the context lacks the presentation capabilities or session identity needed by the native review queue.
-2. Migrate `write`/`edit`, Bash, subagent launches, other registered tools, and the shared parent/child permission boundary. Resolve export fallback cases (TOML parser differences and order-sensitive mixed-field rules) without turning an unsupported deny into a non-match or changing the policy dialect.
+2. Migrate the unmatched `write` content review, `edit` preflight and authorization, Bash, subagent launches, other registered tools, and the shared parent/child permission boundary. Resolve export fallback cases (TOML parser differences and order-sensitive mixed-field rules) without turning an unsupported deny into a non-match or changing the policy dialect.
 3. Move shared prompt orchestration into Rust while retaining Pi's presentation and editor primitives. Remove the temporary authorization, review, steering, and preview callbacks only after their parity contracts pass.
 4. Verify and accept e19s09 before e19s06 (loader-only handoff), then e19s07 (WASM trap handling).
 

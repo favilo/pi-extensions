@@ -1,7 +1,6 @@
 //! Adapts Rust-owned reviews to the shared Pi TUI presenter during migration.
 
-use super::ToolCallId;
-use super::export_review::{DestinationReview, PolicyWarning, ReviewTool, WarningOutcome};
+use super::{DestinationReview, PolicyWarning, ReviewTool, ToolCallId, WarningOutcome};
 use crate::rule_save::destination::PolicyScope;
 use napi::bindgen_prelude::{Either, FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
 use napi::{Env, JsValue, Result};

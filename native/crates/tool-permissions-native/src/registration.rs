@@ -1,6 +1,6 @@
 use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistrationResponse};
 use crate::tool_call::{
-    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, TuiPresenter, export, read_path,
+    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, export, path, review::TuiPresenter,
 };
 use crate::{CONTRACT_VERSION, validate_nonce};
 use napi::bindgen_prelude::{
@@ -8,7 +8,7 @@ use napi::bindgen_prelude::{
 };
 use napi::{Env, Error, JsValue, Result};
 use parking_lot::Mutex;
-use pi_api::{Bridge, NodeHost, OnCallback, ProjectConfig, ScopedPi};
+use pi_api::{Bridge, NodeHost, OnCallback, ProjectConfig, ScopedPi, TextDiff};
 use std::{rc::Rc, sync::Arc};
 
 pub struct RegistrationBridge<'env> {
@@ -43,6 +43,7 @@ impl<'env> RegistrationBridge<'env> {
             project,
             node,
             tui: TuiPresenter::from_bridge(source)?,
+            diff: TextDiff::from_bridge(&source)?,
         };
         let handler = self.bridge.env().create_function_from_closure(
             "rustToolPermissionsCall",
@@ -74,8 +75,9 @@ impl<'env> RegistrationBridge<'env> {
                         };
                         return PromiseRaw::resolve(ctx.env, decision);
                     }
-                    route
-                    @ (AuthorizationRoute::ResultExport | AuthorizationRoute::ReadPath(_)) => {
+                    route @ (AuthorizationRoute::ResultExport
+                    | AuthorizationRoute::ReadPath(_)
+                    | AuthorizationRoute::WritePath) => {
                         if let Some(decision) = authorization.resolve_tool(
                             *ctx.env,
                             &event,
@@ -212,6 +214,7 @@ struct ToolAuthorization {
     project: Option<ProjectConfig>,
     node: Rc<NodeHost>,
     tui: Option<TuiPresenter>,
+    diff: Option<TextDiff>,
 }
 
 impl ToolAuthorization {
@@ -233,7 +236,7 @@ impl ToolAuthorization {
                 "Could not present write permission review.",
             ),
             AuthorizationRoute::ReadPath(tool) => (
-                read_path::authorize(
+                path::read::authorize(
                     env,
                     &self.node,
                     project,
@@ -243,6 +246,18 @@ impl ToolAuthorization {
                     tool,
                 )?,
                 "Could not present read permission review.",
+            ),
+            AuthorizationRoute::WritePath => (
+                path::write::authorize(
+                    env,
+                    &self.node,
+                    project,
+                    event,
+                    &context,
+                    tui_available,
+                    self.diff.as_ref(),
+                )?,
+                "Could not present write permission review.",
             ),
             _ => return Ok(None),
         };

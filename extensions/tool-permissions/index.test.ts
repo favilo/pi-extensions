@@ -1,4 +1,5 @@
 import "../test-support/forbid-fetch.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -1205,7 +1206,8 @@ test("normally registered Pi MCP tools pass through the tool_call permission bou
   }
 });
 
-test("tool requests exceeding 1000 lines are automatically denied with instructions to break into smaller steps", async () => {
+test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
+  initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -1245,7 +1247,7 @@ test("tool requests exceeding 1000 lines are automatically denied with instructi
       { length: 1005 },
       (_, i) => `line ${i}`,
     ).join("\n");
-    let notifiedMessage = "";
+    let rendered = "";
     const result = await handlers.get("tool_call")!(
       { toolName: "write", input: { path: "huge.txt", content: hugeContent } },
       {
@@ -1254,24 +1256,38 @@ test("tool requests exceeding 1000 lines are automatically denied with instructi
         mode: "tui",
         sessionId: "huge-body-session",
         ui: {
-          notify(msg: string) {
-            notifiedMessage = msg;
-          },
-          custom() {
-            throw new Error(
-              "Should not show UI prompt for >1000 lines request",
-            );
+          custom<T>(
+            factory: (
+              tui: { requestRender(): void },
+              theme: unknown,
+              keybindings: unknown,
+              done: (value: T) => void,
+            ) => {
+              render(width: number): string[];
+              handleInput(input: string): void;
+            },
+          ) {
+            return new Promise<T>((resolve) => {
+              const component = factory(
+                { requestRender() {} },
+                {
+                  fg: (_style: string, text: string) => text,
+                  bold: (text: string) => text,
+                },
+                {},
+                resolve,
+              );
+              rendered = component.render(120).join("\n");
+              queueMicrotask(() => component.handleInput("\x04"));
+            });
           },
         },
       },
     );
 
-    assert.equal(
-      result && typeof result === "object" && "block" in result,
-      true,
-    );
-    assert.match((result as any).reason, /exceeding the 1000 line limit/i);
-    assert.match(notifiedMessage, /exceeded 1000 lines/i);
+    assert.deepEqual(result, { block: true, reason: "User denied write." });
+    assert.match(rendered, /line 1004/);
+    assert.doesNotMatch(rendered, /truncated|more lines/);
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

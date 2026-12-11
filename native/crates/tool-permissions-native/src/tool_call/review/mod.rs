@@ -1,6 +1,12 @@
 //! Builds reviews for canonical paths and policy diagnostics.
 
-use super::{RpcReview, ToolCallId, ToolDecision, export_tui::TuiReview};
+mod rpc;
+mod tui;
+
+pub(crate) use rpc::RpcReview;
+pub(crate) use tui::{TuiPresenter, TuiReview};
+
+use super::{ToolCallId, ToolDecision};
 use crate::contract::PathTrustResponse;
 use napi::bindgen_prelude::{Object, Unknown};
 use napi::{Env, JsValue, Result, ValueType};
@@ -17,6 +23,7 @@ pub(crate) struct DestinationReview {
     pub tool_name: Option<ReviewTool>,
     pub input_json: Option<String>,
     pub body: String,
+    pub preview_text: Option<String>,
     pub suggested_pattern: String,
 }
 
@@ -81,6 +88,7 @@ impl DestinationReview {
             sticky_header: Some(format!("Path: {display}")),
             tool_name: None,
             input_json: None,
+            preview_text: None,
             body: format!(
                 "Export full versioned child context to a local file.\n\nChild ID: {child}\nTarget: {path}\nOverwrite: {overwrite}"
             ),
@@ -110,9 +118,46 @@ impl DestinationReview {
             sticky_header: None,
             tool_name: Some(tool),
             input_json: Some(input.to_string()),
+            preview_text: None,
             body: format!(
                 "pi wants to use {tool_name} on a path outside the project directory.\n\nProject: {project}\nPath: {path}\n\nRules are stored under permissions.read in {user_policy}."
             ),
+            suggested_pattern: exact_pattern(path),
+        }))
+    }
+
+    pub(super) fn prepare_write(
+        event: &Object,
+        cwd: &str,
+        path: &str,
+        requested: &str,
+        input: &serde_json::Value,
+        preview: String,
+    ) -> Result<Option<Self>> {
+        let Some(tool_call_id) = review_id(event)? else {
+            return Ok(None);
+        };
+        let display = if requested.is_empty() {
+            path
+        } else {
+            requested
+        };
+        let prefix = input
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .map(|reason| reason.trim_matches(ecma_whitespace))
+            .filter(|reason| !reason.is_empty())
+            .map_or_else(String::new, |reason| format!("Reason: {reason}\n\n"));
+        Ok(Some(Self {
+            tool_call_id: tool_call_id.into_string(),
+            cwd: cwd.into(),
+            path: path.into(),
+            title: format!("Allow write to {path}?"),
+            sticky_header: Some(format!("Path: {display}")),
+            tool_name: Some(ReviewTool::Write),
+            input_json: Some(input.to_string()),
+            body: format!("{prefix}{preview}"),
+            preview_text: Some(preview),
             suggested_pattern: exact_pattern(path),
         }))
     }
@@ -192,7 +237,7 @@ pub(crate) struct PolicyWarning {
 }
 
 impl PolicyWarning {
-    pub(super) fn read_path(
+    pub(super) fn for_path(
         cwd: String,
         path: String,
         diagnostic: String,
@@ -306,6 +351,13 @@ impl PolicyWarning {
         crate::audit::storage::append_permission_record(env, node, line);
         denial
     }
+}
+
+fn ecma_whitespace(character: char) -> bool {
+    matches!(character,
+        '\t'..='\r' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
 }
 
 fn exact_pattern(path: &str) -> String {

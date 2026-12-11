@@ -23,9 +23,15 @@ import { join, win32 } from "node:path";
 import {
   createAgentSession,
   DefaultResourceLoader,
+  generateDiffString,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import { parsePermissions, permissionDecision } from "./config.ts";
+import {
+  matchesPermissionRule,
+  parsePermissions,
+  parsePermissionsTypescript,
+  permissionDecision,
+} from "./config.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
 import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 import { createPromptInteraction } from "./native-prompt-queue.ts";
@@ -204,6 +210,10 @@ function createExportFixture(
     trustProject?: boolean;
     yolo?: boolean;
     fileSystem?: Partial<typeof nodeHost.fileSystem>;
+    diffPreview?: {
+      generate(before: string, after: string, contextLines: number): string;
+      render(diff: string, path: string): string;
+    };
     presentPermissionReview?: (request: unknown, context: unknown) => unknown;
   } = {},
 ) {
@@ -239,6 +249,7 @@ function createExportFixture(
         return { block: true, reason: "delegated to TypeScript" };
       },
       presentPermissionReview: options.presentPermissionReview,
+      diffPreview: options.diffPreview,
       projectConfig: {
         agentDir: () => root,
         configDirName: ".pi",
@@ -284,6 +295,20 @@ function createExportFixture(
       );
       return { result, delegated, path: input.path };
     },
+    async writePath(
+      path: string,
+      content: string,
+      context = {},
+      reason?: string,
+    ) {
+      const input =
+        reason === undefined ? { path, content } : { path, content, reason };
+      const result = await toolCall(
+        { toolName: "write", toolCallId: "write", input },
+        { cwd, hasUI: false, ...context },
+      );
+      return { result, delegated, path: input.path };
+    },
     expectedPath: join(realpathSync(cwd), "export.json"),
     readAudit: () =>
       JSON.parse(
@@ -294,6 +319,141 @@ function createExportFixture(
       ),
   };
 }
+
+test("Rust enforces a configured write content deny before YOLO for a new file", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    '[permissions.write]\nallow = [{}]\ndeny = [{ content = "^private fixture$" }]\n',
+  );
+  const path = join(
+    realpathSync(join(fixture.root, "project", "nested")),
+    "new.txt",
+  );
+
+  const write = await fixture.writePath("new.txt", "private fixture");
+
+  assert.deepEqual(write, {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path,
+  });
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "write");
+  assert.equal(audit.decision, "deny_pattern");
+  assert.equal(audit.path, path);
+});
+
+test("Rust presents a no-change write review with its preview and call reason", async (t) => {
+  let captured: unknown;
+  const fixture = createExportFixture(t, {
+    presentPermissionReview(request) {
+      captured = request;
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  const cwd = join(fixture.root, "project", "nested");
+  const file = join(cwd, "existing.txt");
+  writeFileSync(file, "same content\n");
+  const canonical = realpathSync(file);
+
+  const write = await fixture.writePath(
+    "existing.txt",
+    "same content\n",
+    { hasUI: true, mode: "tui" },
+    "  reapply the fixture  ",
+  );
+
+  assert.deepEqual(write, {
+    result: { block: true, reason: "User denied write." },
+    delegated: false,
+    path: canonical,
+  });
+  const preview = `Path: ${canonical}\n\nNo content changes detected.`;
+  assert.deepEqual(captured, {
+    toolCallId: "write",
+    cwd,
+    path: canonical,
+    title: `Allow write to ${canonical}?`,
+    stickyHeader: "Path: existing.txt",
+    toolName: "write",
+    inputJson: JSON.stringify({
+      content: "same content\n",
+      path: canonical,
+      reason: "  reapply the fixture  ",
+    }),
+    body: `Reason: reapply the fixture\n\n${preview}`,
+    previewText: preview,
+    suggestedPattern: `^${canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+  });
+  assert.equal(fixture.readAudit().decision, "deny");
+});
+
+test("Rust presents a write diff for changed content and audits the decision", async (t) => {
+  let review: unknown;
+  const fixture = createExportFixture(t, {
+    diffPreview: {
+      generate: (before, after, contextLines) =>
+        generateDiffString(before, after, contextLines).diff,
+      render: (diff) => diff,
+    },
+    presentPermissionReview(request) {
+      review = request;
+      return Promise.resolve({ allowed: true, decision: "allow_once" });
+    },
+  });
+  const file = join(fixture.root, "project", "nested", "existing.txt");
+  writeFileSync(file, "before\n");
+  const canonical = realpathSync(file);
+  const write = await fixture.writePath("existing.txt", "after\n", {
+    hasUI: true,
+    mode: "tui",
+  });
+
+  assert.deepEqual(write, {
+    result: undefined,
+    delegated: false,
+    path: canonical,
+  });
+  assert.ok(review && typeof review === "object" && "previewText" in review);
+  const { diff } = generateDiffString("before\n", "after\n", 3);
+  assert.equal(review.previewText, `Path: ${canonical}\n\n${diff}`);
+  assert.equal(fixture.readAudit().decision, "allow_once");
+});
+
+test("Rust presents a complete write diff longer than 1000 lines", async (t) => {
+  let review: unknown;
+  const fixture = createExportFixture(t, {
+    diffPreview: {
+      generate: (before, after, contextLines) =>
+        generateDiffString(before, after, contextLines).diff,
+      render: (diff) => diff,
+    },
+    presentPermissionReview(request) {
+      review = request;
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  const content = Array.from(
+    { length: 1002 },
+    (_, line) => `fixture line ${line}`,
+  ).join("\n");
+  const { diff } = generateDiffString("", content, 3);
+  assert.ok(diff.split("\n").length > 1000);
+  const write = await fixture.writePath("large.txt", content, {
+    hasUI: true,
+    mode: "tui",
+  });
+
+  assert.equal(write.delegated, false);
+  assert.deepEqual(write.result, { block: true, reason: "User denied write." });
+  assert.ok(review && typeof review === "object" && "previewText" in review);
+  assert.equal(review.previewText, `Path: ${write.path}\n\n${diff}`);
+  assert.equal(fixture.readAudit().decision, "deny");
+});
 
 test("Rust blocks a subagent context export denied by the write policy even in YOLO mode", async (t) => {
   const fixture = createExportFixture(t, { yolo: true });
@@ -1315,6 +1475,44 @@ test("Rust enforces an ECMAScript-only read deny on non-path arguments before YO
     path: realpathSync(file),
   });
   assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust and TypeScript agree on multi-field read rules", async (t) => {
+  const source =
+    '[permissions.read]\nallow = [{}]\ndeny = [{ path = "internal[.]txt$", reason = "^review$" }]\n';
+  const { deny } = parsePermissionsTypescript(source).read;
+  assert.equal(deny.length, 1);
+
+  for (const { file, reason, blocked } of [
+    { file: "internal.txt", reason: "review", blocked: true },
+    { file: "internal.txt", reason: "other", blocked: false },
+    { file: "public.txt", reason: "review", blocked: false },
+    { file: "internal.txt", reason: undefined, blocked: false },
+  ]) {
+    await t.test(`${file}: ${reason ?? "missing reason"}`, async (caseTest) => {
+      const fixture = createExportFixture(caseTest);
+      const filePath = join(fixture.root, "project", "nested", file);
+      writeFileSync(filePath, "fixture");
+      writeFileSync(join(fixture.root, "permissions.toml"), source);
+      const canonical = realpathSync(filePath);
+      const argumentsForPolicy =
+        reason === undefined
+          ? { path: canonical }
+          : { path: canonical, reason };
+
+      assert.equal(matchesPermissionRule(deny[0], argumentsForPolicy), blocked);
+      assert.deepEqual(await fixture.readPath(file, reason), {
+        result: blocked
+          ? {
+              block: true,
+              reason: "Blocked read: arguments match a configured deny rule.",
+            }
+          : undefined,
+        delegated: false,
+        path: canonical,
+      });
+    });
+  }
 });
 
 test("Rust enforces a mixed-field read deny when both predicates match", async (t) => {

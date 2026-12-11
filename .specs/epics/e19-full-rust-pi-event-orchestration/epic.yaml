@@ -1,7 +1,7 @@
 id: e19
 title: Full-Rust Pi event orchestration
 wsjf: 7.5
-total_bcps: 39
+total_bcps: 42
 status: planning
 scope: .specs/product/SCOPE_LATEST.yaml
 stories:
@@ -54,6 +54,14 @@ stories:
     delta: MODIFIED
     spec: e19s09-minimize-typescript-host-bridges.md
     tasks: e19s09-tasks.yaml
+  - id: e19s10
+    title: Review regress for permission regex compatibility
+    bcps: 3
+    status: todo
+    delta: ADDED
+    wsjf: 5.33
+    spec: e19s10-review-regress-regex-compatibility.md
+    tasks: e19s10-tasks.yaml
   - id: e19s06
     title: Reduce TypeScript to the WASM loader and one-time handoff
     bcps: 5

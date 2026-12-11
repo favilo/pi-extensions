@@ -1,17 +1,20 @@
 //! Native authorization for registered read-family tools.
 
-use super::{
-    DestinationReview, ToolDecision,
-    export_review::{PolicyWarning, ReviewTool},
-    scope::{PolicyError, Scope, ScopedDecision},
-};
-use crate::audit::storage::append_permission_record;
+use super::{PathAudit, adopt_decision, normalized_arguments};
 use crate::contract::PermissionDecision;
 use crate::path_trust::evaluate_in_session;
+use crate::policy::{PathArgumentPolicy, decision_for_path_arguments};
 use crate::rule_save::destination::PolicyScope;
-use napi::bindgen_prelude::{Function, JsObjectValue, Object, Unknown};
-use napi::{Env, JsValue, Result};
+use crate::tool_call::{
+    ToolDecision,
+    review::{DestinationReview, PolicyWarning, ReviewTool},
+    scope::{PolicyError, Scope, ScopedDecision},
+};
+use napi::bindgen_prelude::{JsObjectValue, Object};
+use napi::{Env, Result};
 use pi_api::{NodeFileSystem, NodeHost, ProjectConfig};
+
+const EXTERNAL_DENIAL: &str = "accessing paths outside the project requires explicit interactive permission or an allow rule.";
 
 pub(crate) fn authorize(
     env: Env,
@@ -25,6 +28,7 @@ pub(crate) fn authorize(
     let tool_name = tool.name();
     let mut input: Object = event.get_named_property("input")?;
     let cwd: String = context.get_named_property("cwd")?;
+    let audit = PathAudit::new(env, node, tool, &cwd);
     let requested = input
         .get::<String>("path")
         .ok()
@@ -35,7 +39,7 @@ pub(crate) fn authorize(
         Ok(target) => target,
         Err(error) => {
             let reason = format!("Blocked {tool_name}: {error}");
-            audit_read(env, node, tool, &cwd, None, "deny_path_resolution", &reason);
+            audit.record(None, "deny_path_resolution", Some(&reason));
             return Ok(ToolDecision::Deny(reason.into()));
         }
     };
@@ -49,7 +53,13 @@ pub(crate) fn authorize(
     };
     let headless = matches!(context.get::<bool>("hasUI"), Ok(Some(false)));
     let configured = match policy.decide(&target.cwd, |source| {
-        crate::policy::decision_for_scoped_read(env, source, &normalized, arguments)
+        decision_for_path_arguments(
+            env,
+            source,
+            &normalized,
+            arguments,
+            PathArgumentPolicy::Read,
+        )
     }) {
         Ok(configured) => configured,
         Err(PolicyError::Diagnostic(diagnostic)) => {
@@ -75,7 +85,7 @@ pub(crate) fn authorize(
         )
     } else if let Some(diagnostic) = target.diagnostic {
         if !headless {
-            let decision = PolicyWarning::read_path(cwd, target.path.clone(), diagnostic, tool)
+            let decision = PolicyWarning::for_path(cwd, target.path.clone(), diagnostic, tool)
                 .into_review(event, context, tui_available)?;
             return adopt_decision(&mut input, &target.path, decision);
         }
@@ -93,7 +103,7 @@ pub(crate) fn authorize(
             .or_else(|| containment(env, fs, &target));
         match implicit {
             Some(true) => {
-                return allow_read(env, node, &mut input, &cwd, &target.path, source, tool);
+                return allow_read(&audit, &mut input, &target.path, source);
             }
             None => return Ok(ToolDecision::Delegate),
             Some(false) => {}
@@ -109,13 +119,11 @@ pub(crate) fn authorize(
         }
         (
             "deny_no_ui",
-            format!(
-                "Blocked {tool_name}: accessing paths outside the project requires explicit interactive permission or an allow rule."
-            ),
+            format!("Blocked {tool_name}: {EXTERNAL_DENIAL}"),
         )
     };
     input.set_named_property("path", &target.path)?;
-    audit_read(env, node, tool, &cwd, Some(&target.path), decision, &reason);
+    audit.record(Some(&target.path), decision, Some(&reason));
     Ok(ToolDecision::Deny(reason.into()))
 }
 
@@ -191,75 +199,15 @@ fn aiignore_denial(tool: &str, requested: &str, ignore: &str) -> String {
     format!("Blocked {tool}: {display} is matched by {ignore}.")
 }
 
-fn adopt_decision(input: &mut Object, path: &str, decision: ToolDecision) -> Result<ToolDecision> {
-    if !matches!(decision, ToolDecision::Delegate) {
-        input.set_named_property("path", path)?;
-    }
-    Ok(decision)
-}
-
 fn allow_read(
-    env: Env,
-    node: &NodeHost,
+    audit: &PathAudit,
     input: &mut Object,
-    cwd: &str,
     path: &str,
     source: Option<&str>,
-    tool: ReviewTool,
 ) -> Result<ToolDecision> {
     input.set_named_property("path", path)?;
     if let Some(source) = source {
-        audit_read(env, node, tool, cwd, Some(path), "allow_pattern", source);
+        audit.record(Some(path), "allow_pattern", Some(source));
     }
     Ok(ToolDecision::Allow)
-}
-
-fn audit_read(
-    env: Env,
-    node: &NodeHost,
-    tool: ReviewTool,
-    cwd: &str,
-    path: Option<&str>,
-    decision: &str,
-    reason: &str,
-) {
-    let mut record = serde_json::json!({
-        "tool": tool.name(), "decision": decision, "cwd": cwd, "reason": reason,
-    });
-    if let Some(path) = path {
-        record["path"] = path.into();
-    }
-    append_permission_record(env, node, record);
-}
-
-fn normalized_arguments<'env>(
-    env: Env,
-    input: &Object<'env>,
-    path: &str,
-) -> Result<Option<(Object<'env>, serde_json::Value)>> {
-    let global = env.get_global()?;
-    let object = global
-        .get_named_property::<Unknown>("Object")?
-        .coerce_to_object()?;
-    let keys: Function<Unknown, Vec<String>> = object.get_named_property("keys")?;
-    let mut normalized = Object::new(&env)?;
-    for key in keys.call(input.to_unknown())? {
-        if key == "path" {
-            normalized.set_named_property("path", path)?;
-            continue;
-        }
-        // Assignment does not reproduce spread for __proto__. A custom toJSON
-        // might also depend on the exact shape and property order of the copy.
-        if matches!(key.as_str(), "__proto__" | "toJSON") {
-            return Ok(None);
-        }
-        normalized.set_named_property(&key, input.get_named_property::<Unknown>(&key)?)?;
-    }
-    normalized.set_named_property("path", path)?;
-    let json: Object = global.get_named_property("JSON")?;
-    let stringify: Function<Unknown, Option<String>> = json.get_named_property("stringify")?;
-    Ok(stringify
-        .call(normalized.to_unknown())?
-        .and_then(|input| serde_json::from_str(&input).ok())
-        .map(|input| (normalized, input)))
 }

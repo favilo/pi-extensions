@@ -24,15 +24,18 @@ type NativeRegistrationHost = Pick<
   "on" | "registerCommand" | "registerEntryRenderer"
 >;
 
+type NativePathReviewTool = "read" | "grep" | "find" | "ls" | "write";
+
 type NativeDestinationReview = {
   toolCallId: string;
   cwd: string;
   path: string;
   title: string;
   stickyHeader?: string;
-  toolName?: "read" | "grep" | "find" | "ls" | "write";
+  toolName?: NativePathReviewTool;
   inputJson?: string;
   body: string;
+  previewText?: string;
   suggestedPattern: string;
 };
 
@@ -43,7 +46,7 @@ type NativePolicyWarning = {
   title: string;
   body: string;
   diagnostic: string;
-  toolName?: "read";
+  toolName?: NativePathReviewTool;
 };
 
 export type NativePermissionReview =
@@ -54,6 +57,11 @@ export type NativeRegistrationBridge = {
   discardSteering?(toolCallId: string): boolean;
   /** Temporary host boundary for UI, filesystem, and Pi-specific authorization behavior. */
   authorizeToolCall?(event: unknown, context: unknown): unknown;
+  /** Pi’s diff formatting primitives; Rust decides what to review or deny. */
+  diffPreview?: {
+    generate(before: string, after: string, contextLines: number): string;
+    render(diff: string, path: string): string;
+  };
   /** Temporary adapter for presenting a review already prepared by Rust. */
   presentPermissionReview?(
     review: NativePermissionReview,

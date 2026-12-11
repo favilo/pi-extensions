@@ -11,6 +11,7 @@ mod path_host;
 mod project_config;
 mod regexp;
 mod session_scope;
+mod text_diff;
 mod ui_host;
 
 pub use bridge::{Bridge, CallbackPresence};
@@ -21,6 +22,7 @@ pub use path_host::{NodePathHost, PathHost};
 pub use project_config::{ProjectConfig, ProjectTrustEntry};
 pub use regexp::JsRegExp;
 pub use session_scope::{Callback, ScopedPi};
+pub use text_diff::TextDiff;
 pub use ui_host::{TextRenderer, Ui};
 
 use napi::bindgen_prelude::{

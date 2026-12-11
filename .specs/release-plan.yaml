@@ -129,9 +129,9 @@ epics:
     title: Full-Rust Pi event orchestration
     capsule_dir: epics/e19-full-rust-pi-event-orchestration
     wsjf: 7.5
-    bcps: 39
+    bcps: 42
     note: >-
-      Provisional WSJF = (business value 10 + time criticality 10 + risk reduction 10) / job size 4 = 7.5. Build on e18's completed WASM framework to make Rust own Pi callback registration and all permission orchestration. Start with safe callback-lifetime proof and typed Tokio-free async prompt orchestration, with Miri limited to optional Rust-only checks. Deferred e19s07 adds 5 BCP for WASM panic characterization and fail-closed recovery after the authorization boundary is available; priority and epic WSJF remain unchanged.
+      Provisional WSJF = (business value 10 + time criticality 10 + risk reduction 10) / job size 4 = 7.5. Build on e18's completed WASM framework to make Rust own Pi callback registration and all permission orchestration. Start with safe callback-lifetime proof and typed Tokio-free async prompt orchestration, with Miri limited to optional Rust-only checks. Deferred e19s07 adds 5 BCP for WASM panic characterization and fail-closed recovery after the authorization boundary is available; priority and epic WSJF remain unchanged. e19s10 adds 3 BCP to evaluate regress without changing the production regex engine.
   - id: e20
     title: Live provider quota footer
     capsule_dir: epics/e20-live-provider-quota-footer

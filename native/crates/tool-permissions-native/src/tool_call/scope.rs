@@ -2,7 +2,7 @@
 
 use super::{
     ToolDecision,
-    export_review::{PolicyWarning, WarningKind},
+    review::{PolicyWarning, WarningKind},
 };
 use crate::audit::storage::append_permission_record;
 use crate::contract::PermissionDecision;

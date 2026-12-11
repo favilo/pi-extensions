@@ -1,8 +1,6 @@
 //! Adapts registered permission reviews to Pi's RPC confirmation dialog.
 
-use super::export_review::{
-    DestinationReview, PolicyWarning, ReviewTool, WarningOutcome, review_id,
-};
+use super::{DestinationReview, PolicyWarning, ReviewTool, WarningOutcome, review_id};
 use crate::audit::storage::append_permission_record;
 use crate::contract::PromptQueueDecision;
 use crate::prompt::QueuedConfirmation;

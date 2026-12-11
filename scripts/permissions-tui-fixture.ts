@@ -24,6 +24,18 @@ const {
   )
 );
 
+function requestedFixtureTool(text: string) {
+  const request = /^fixture-tool (bash|edit|write) (\{[\s\S]*\})$/.exec(
+    text.trim(),
+  );
+  if (!request) return undefined;
+  const [, name, source] = request;
+  const args: unknown = JSON.parse(source);
+  if (!args || typeof args !== "object" || Array.isArray(args))
+    return undefined;
+  return { name, arguments: args as Record<string, unknown> };
+}
+
 export default function fixture(pi: ExtensionAPI) {
   toolPermissions(pi);
   pi.registerTool({
@@ -80,6 +92,7 @@ export default function fixture(pi: ExtensionAPI) {
           : last.content
               .map((block) => (block.type === "text" ? block.text : ""))
               .join("\n");
+      const requestedTool = requestedFixtureTool(userText);
       const exportContext = userText.includes("context export");
       const readPath = userText.includes("warning read")
         ? "warning-read.txt"
@@ -118,29 +131,33 @@ export default function fixture(pi: ExtensionAPI) {
                 {
                   type: "toolCall",
                   id: `smoke-${context.messages.length}`,
-                  name: readPath
-                    ? "read"
-                    : exportContext
-                      ? "subagent_result"
-                      : "bash",
-                  arguments: readPath
-                    ? { path: readPath }
-                    : exportContext
-                      ? {
-                          id: "smoke-child",
-                          full_context: userText.includes("policy warning")
-                            ? "@warning-export.json"
-                            : "@context.json",
-                        }
-                      : {
-                          command: [
-                            ...Array.from(
-                              { length: 12 },
-                              (_, i) => `# fixture line ${i + 1}`,
-                            ),
-                            "touch smoke-tool-ran # SMOKE_PREVIEW",
-                          ].join("\n"),
-                        },
+                  name:
+                    requestedTool?.name ??
+                    (readPath
+                      ? "read"
+                      : exportContext
+                        ? "subagent_result"
+                        : "bash"),
+                  arguments:
+                    requestedTool?.arguments ??
+                    (readPath
+                      ? { path: readPath }
+                      : exportContext
+                        ? {
+                            id: "smoke-child",
+                            full_context: userText.includes("policy warning")
+                              ? "@warning-export.json"
+                              : "@context.json",
+                          }
+                        : {
+                            command: [
+                              ...Array.from(
+                                { length: 12 },
+                                (_, i) => `# fixture line ${i + 1}`,
+                              ),
+                              "touch smoke-tool-ran # SMOKE_PREVIEW",
+                            ].join("\n"),
+                          }),
                 },
               ]
             : [

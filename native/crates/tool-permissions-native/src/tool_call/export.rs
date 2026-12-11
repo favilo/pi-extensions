@@ -1,7 +1,8 @@
 //! Native authorization for the write performed by a subagent context export.
 
 use super::{
-    DestinationReview, ToolDecision,
+    ToolDecision,
+    review::DestinationReview,
     scope::{PolicyError, Scope, ScopedDecision},
 };
 use crate::audit::storage::append_permission_record;

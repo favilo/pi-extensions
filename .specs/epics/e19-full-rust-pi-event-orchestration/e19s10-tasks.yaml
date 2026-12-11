@@ -1,0 +1,26 @@
+story_id: e19s10
+title: Review regress for permission regex compatibility
+status: todo
+bcps: 3
+spec: e19s10-review-regress-regex-compatibility.md
+depends_on:
+  - e19s04
+tasks:
+  - id: 1
+    description: Compare the current Rust and host RegExp paths against regress using a synthetic permission parity corpus.
+    verify: npx tsx --test extensions/tool-permissions/regress-review.test.ts
+    risk: P0
+    security: high
+    status: todo
+  - id: 2
+    description: Run the candidate in the bundled WASM runtime and measure normal and backtracking-heavy cases with fixed execution limits.
+    verify: npm run build:native && npx tsx --test --test-name-pattern 'regress WASM' extensions/tool-permissions/regress-review.test.ts
+    risk: P0
+    security: high
+    status: todo
+  - id: 3
+    description: Record evidence, authorization risks, migration implications, and the adopt, retain, or defer recommendation.
+    verify: test -s .specs/verifications/e19s10-regress-review.md
+    risk: P1
+    security: high
+    status: todo

@@ -598,48 +598,33 @@ function applyEditPreview(
   return next;
 }
 
-function truncateDiff(diff: string, maxLines = 10000): string {
-  const lines = diff.split("\n");
-  if (lines.length <= maxLines) return diff;
-  return [
-    ...lines.slice(0, maxLines),
-    `… diff truncated, ${lines.length - maxLines} more lines`,
-  ].join("\n");
-}
-
 function diffPromptBody(
   path: string,
   oldContent: string,
   newContent: string,
   previewError?: string,
-): { body: string; preview: string; lineCount: number } {
+): { body: string; preview: string } {
   if (previewError) {
     const body = `Path: ${path}\n\nDiff preview unavailable: ${previewError}\n\nReview the tool request carefully before allowing it.`;
-    return { body, preview: body, lineCount: body.split("\n").length };
+    return { body, preview: body };
   }
 
   if (oldContent === newContent) {
     const body = `Path: ${path}\n\nNo content changes detected.`;
-    return { body, preview: body, lineCount: body.split("\n").length };
+    return { body, preview: body };
   }
 
   const { diff } = generateDiffString(oldContent, newContent, 3);
-  const lineCount = diff.split("\n").length;
-  if (lineCount > 1000) {
-    const body = `Path: ${path}\n\n[Diff exceeds 1000 lines (${lineCount} lines). Automatically denied.]`;
-    return { body, preview: body, lineCount };
-  }
-
-  const preview = renderDiff(truncateDiff(diff, 1000), { filePath: path });
+  const preview = renderDiff(diff, { filePath: path });
   const body = `Path: ${path}\n\n${preview}`;
-  return { body, preview, lineCount: body.split("\n").length };
+  return { body, preview };
 }
 
 function buildFileEditPrompt(
   toolName: string,
   input: unknown,
   cwd: string,
-): { title: string; body: string; preview: string; lineCount: number } {
+): { title: string; body: string; preview: string } {
   if (toolName === "write") {
     const { path, content } = input as WriteInput;
     if (typeof path !== "string" || typeof content !== "string") {
@@ -648,7 +633,6 @@ function buildFileEditPrompt(
         title: "Allow write?",
         body,
         preview: body,
-        lineCount: body.split("\n").length,
       };
     }
 
@@ -659,7 +643,6 @@ function buildFileEditPrompt(
       title: `Allow write to ${path}?`,
       body: prompt.body,
       preview: prompt.preview,
-      lineCount: prompt.lineCount,
     };
   }
 
@@ -670,7 +653,6 @@ function buildFileEditPrompt(
       title: "Allow edit?",
       body,
       preview: body,
-      lineCount: body.split("\n").length,
     };
   }
 
@@ -688,7 +670,6 @@ function buildFileEditPrompt(
       title: `Allow edit to ${path}?`,
       body: prompt.body,
       preview: prompt.preview,
-      lineCount: prompt.lineCount,
     };
   } catch (error) {
     const prompt = diffPromptBody(
@@ -701,7 +682,6 @@ function buildFileEditPrompt(
       title: `Allow edit to ${path}?`,
       body: prompt.body,
       preview: prompt.preview,
-      lineCount: prompt.lineCount,
     };
   }
 }
@@ -814,18 +794,6 @@ async function presentScrollablePermission(
   }
 
   const rawLines = body.split("\n");
-  if (rawLines.length > 1000) {
-    const steeringReason = `Tool request content is too large (${rawLines.length} lines, exceeding the 1000 line limit). Please break this request down into smaller incremental steps (e.g. write an initial stub file followed by edit operations, or split into multiple smaller bash commands).`;
-    ctx.ui.notify?.(
-      `Tool request exceeded 1000 lines (${rawLines.length} lines) and was automatically denied.`,
-      "error",
-    );
-    return {
-      allowed: false,
-      decision: "deny",
-      steering: steeringReason,
-    };
-  }
   const savePattern = (
     intent: Exclude<RuleSaveIntent, "subcommands">,
     scope: "project" | "user",
@@ -2094,21 +2062,6 @@ async function handleFileEditPermission(
   }
 
   const prompt = buildFileEditPrompt(toolName, input, ctx.cwd);
-  if (prompt.lineCount > 1000) {
-    const reason = `Tool request content is too large (${prompt.lineCount} lines, exceeding the 1000 line limit). Please break this request down into smaller incremental steps (e.g. write an initial stub file followed by edit operations, or split into multiple smaller bash commands).`;
-    ctx.ui.notify?.(
-      `Tool request exceeded 1000 lines (${prompt.lineCount} lines) and was automatically denied.`,
-      "error",
-    );
-    audit({
-      tool: toolName,
-      decision: "deny",
-      cwd: ctx.cwd,
-      path: absolutePath,
-      reason,
-    });
-    return { block: true, reason };
-  }
   const result = await askScrollablePermission(
     pi,
     ctx,
@@ -2215,14 +2168,14 @@ async function handleBashPermission(
     },
     "Allow bash command?",
     reasonPrefix(input) +
-      `pi wants to run this shell command.\n\n${compact(command)}\n\nRules are stored under permissions.bash in ${getUserPermissionsPath()}.`,
+      `pi wants to run this shell command.\n\n${command}\n\nRules are stored under permissions.bash in ${getUserPermissionsPath()}.`,
     {
       toolName: "bash",
       suggestedRule: { command: exactPattern(command) },
       subject: command,
     },
     undefined,
-    compact(command),
+    command,
   );
 
   audit({
@@ -2532,6 +2485,7 @@ function presentRegisteredPermissionReview(
       subject: review.path,
     },
     review.stickyHeader,
+    review.previewText,
   );
 }
 
@@ -2560,6 +2514,11 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
   const nativeRegistration = registerNativeToolPermissionsCallbacks(
     pi,
     Object.assign(steering, {
+      diffPreview: {
+        generate: (before, after, contextLines) =>
+          generateDiffString(before, after, contextLines).diff,
+        render: (diff, path) => renderDiff(diff, { filePath: path }),
+      },
       launchExternalEditor: (tui, path) =>
         launchExternalEditor(tui as TuiController, path),
       projectConfig: piProjectConfig,

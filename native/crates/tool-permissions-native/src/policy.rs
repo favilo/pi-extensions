@@ -365,15 +365,32 @@ impl ScopedPolicyError {
     }
 }
 
-pub(crate) fn decision_for_scoped_read(
+#[derive(Clone, Copy)]
+pub(crate) enum PathArgumentPolicy {
+    Read,
+    Write,
+}
+
+impl PathArgumentPolicy {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+pub(crate) fn decision_for_path_arguments(
     env: Env,
     source: &str,
     input: &serde_json::Value,
     arguments: Object,
+    policy: PathArgumentPolicy,
 ) -> Result<PermissionDecision, ScopedPolicyError> {
+    let key = policy.key();
     let mut permissions = match decode(source) {
         Ok(mut permissions) => {
-            return match scoped_rules(&mut permissions, "read") {
+            return match scoped_rules(&mut permissions, key) {
                 Some(permission) => {
                     permission_decision(permission, input).map_err(ScopedPolicyError::Evaluate)
                 }
@@ -389,7 +406,7 @@ pub(crate) fn decision_for_scoped_read(
         ) => decode_legacy(&JsRegExp::from_env(&env)?, source)?,
         Err(error) => return Err(error.into()),
     };
-    let Some(permission) = scoped_rules(&mut permissions, "read") else {
+    let Some(permission) = scoped_rules(&mut permissions, key) else {
         return Ok(PermissionDecision::Ask);
     };
     match decide_rules(permission, |rule| compatibility_precheck(rule, input)) {
