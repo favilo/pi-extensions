@@ -37,7 +37,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createAuditLogger } from "./audit.ts";
 import { nodeHost } from "./node-host.ts";
 import { piProjectConfig } from "./pi-project-config.ts";
-import { preflightEdit, type EditPair } from "./edit-preflight.ts";
+import { dryRunEdit, preflightEdit, type EditPair } from "./edit-preflight.ts";
 import {
   attachChildRuntimeSelection,
   resolveChildRuntimeSelection,
@@ -76,6 +76,7 @@ import type {
   ToolPermissionBoundary,
   ToolRequest,
 } from "./permission-boundary.ts";
+import { putPermissionPreviewInToolCard } from "../tool-registry/active-permission-preview.ts";
 import { SteeringEditor } from "./steering-editor.ts";
 import {
   NATIVE_PROMPT_QUEUE_NONCE,
@@ -131,6 +132,8 @@ export type PermissionContext = {
     ): Promise<T>;
     getEditorText?(): string;
     setEditorText?(text: string): void;
+    getToolsExpanded?(): boolean;
+    setToolsExpanded?(expanded: boolean): void;
     notify?(message: string, level: "info" | "warning" | "error"): void;
   };
   signal?: AbortSignal;
@@ -842,9 +845,14 @@ async function presentScrollablePermission(
       : [];
 
   const interaction = createPromptInteraction(subcommandsToSave.length);
+  const restoreToolCard =
+    toolCallId && ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded
+      ? putPermissionPreviewInToolCard(toolCallId, previewText ?? body)
+      : undefined;
+  if (restoreToolCard) ctx.ui.setToolsExpanded?.(true);
   const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
   const reviewId =
-    toolCallId && typeof pi.appendEntry === "function"
+    !restoreToolCard && toolCallId && typeof pi.appendEntry === "function"
       ? ctx.trackNativePreview
         ? ctx.trackNativePreview(toolCallId, interaction)
         : sessionId
@@ -914,7 +922,7 @@ async function presentScrollablePermission(
             title,
             stickyHeader,
             canSave: Boolean(allowPattern),
-            publishedPreview,
+            publishedPreview: publishedPreview || restoreToolCard !== undefined,
             subcommands: subcommandsToSave,
           },
           {
@@ -1089,6 +1097,9 @@ async function presentScrollablePermission(
               typeof keybindings?.matches === "function"
                 ? Boolean(keybindings.matches(data, "app.tools.expand"))
                 : matchesKey(data, "ctrl+o");
+            if (expandKey && restoreToolCard && ctx.ui.getToolsExpanded) {
+              ctx.ui.setToolsExpanded?.(!ctx.ui.getToolsExpanded());
+            }
             return {
               expand: expandKey && publishedPreview,
               tab: matchesKey(data, "tab"),
@@ -1125,6 +1136,7 @@ async function presentScrollablePermission(
     return await present();
   } finally {
     interaction.takeSettlement();
+    restoreToolCard?.();
     detachAbortListener?.();
   }
 }
@@ -2514,6 +2526,7 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
   const nativeRegistration = registerNativeToolPermissionsCallbacks(
     pi,
     Object.assign(steering, {
+      editPreflight: dryRunEdit,
       diffPreview: {
         generate: (before, after, contextLines) =>
           generateDiffString(before, after, contextLines).diff,

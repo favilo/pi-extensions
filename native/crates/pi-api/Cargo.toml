@@ -10,5 +10,6 @@ workspace = true
 
 [dependencies]
 napi.workspace = true
+napi-derive.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true

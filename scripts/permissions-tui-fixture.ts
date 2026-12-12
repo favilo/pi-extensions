@@ -3,40 +3,51 @@ import type {
   ExtensionAPI,
   ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
+import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { Type } from "typebox";
 import toolPermissions from "../extensions/tool-permissions/index.ts";
 
 type Stream = ReturnType<NonNullable<ProviderConfig["streamSimple"]>>;
-// Use the same pi-ai instance as the CLI, even when it is nested under Pi.
+// Resolve from the actual running CLI, not the checkout's bundled version.
 const resolveFrom = import.meta.resolve as (
-  id: string,
+  specifier: string,
   parent: string,
 ) => string;
+const piEntry = pathToFileURL(realpathSync(process.argv[1])).href;
 const {
   createAssistantMessageEventStream,
 }: {
   createAssistantMessageEventStream(): Stream;
-} = await import(
-  resolveFrom(
-    "@earendil-works/pi-ai",
-    import.meta.resolve("@earendil-works/pi-coding-agent"),
-  )
-);
+} = await import(resolveFrom("@earendil-works/pi-ai", piEntry));
+
+const SMOKE_HELP = [
+  'Offline Pi fixture. Type `fixture-tool TOOL_NAME {"argument":"value"}` to call a loaded tool.',
+  "",
+  "```",
+  'fixture-tool write {"path":"write-demo.txt","content":"first line\\nsecond line\\n"}',
+  'fixture-tool edit {"path":"edit-demo.txt","edits":[{"oldText":"before edit","newText":"first line\\nsecond line"}]}',
+  'fixture-tool bash {"command":"printf first\\nprintf second","background":true}',
+  "```",
+  "Ctrl+Y allows a pending review once; Ctrl+D denies it. Type `help` to see these examples again.",
+].join("\n");
 
 function requestedFixtureTool(text: string) {
-  const request = /^fixture-tool (bash|edit|write) (\{[\s\S]*\})$/.exec(
-    text.trim(),
-  );
+  const request = /^fixture-tool ([\w.:-]+) (\{[\s\S]*\})$/.exec(text.trim());
   if (!request) return undefined;
   const [, name, source] = request;
-  const args: unknown = JSON.parse(source);
-  if (!args || typeof args !== "object" || Array.isArray(args))
+  try {
+    const args: unknown = JSON.parse(source);
+    if (!args || typeof args !== "object" || Array.isArray(args))
+      return undefined;
+    return { name, arguments: args as Record<string, unknown> };
+  } catch {
     return undefined;
-  return { name, arguments: args as Record<string, unknown> };
+  }
 }
 
-export default function fixture(pi: ExtensionAPI) {
+function registerPermissionSmokeTools(pi: ExtensionAPI) {
   toolPermissions(pi);
   pi.registerTool({
     name: "subagent_result",
@@ -66,26 +77,43 @@ export default function fixture(pi: ExtensionAPI) {
       return { consume: true };
     });
   });
-  pi.registerProvider("permissions-smoke", {
+}
+
+export default function fixture(pi: ExtensionAPI) {
+  const manual = process.env.PI_SMOKE_USE_CONFIGURED_EXTENSIONS === "1";
+  if (manual) {
+    pi.on("session_start", () => {
+      pi.sendMessage(
+        { customType: "pi-smoke-help", content: SMOKE_HELP, display: true },
+        { triggerTurn: false },
+      );
+    });
+  } else {
+    registerPermissionSmokeTools(pi);
+  }
+  const provider = manual ? "pi-smoke" : "permissions-smoke";
+  pi.registerProvider(provider, {
     baseUrl: "http://127.0.0.1:1",
     apiKey: "offline-fixture",
-    api: "permissions-smoke",
+    api: provider,
     models: [
       {
         id: "fixture",
-        name: "Permissions smoke fixture",
+        name: "Pi smoke fixture",
         reasoning: false,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 16000,
+        // The manual fixture loads every configured plugin and skill. It does
+        // not need automatic compaction to fit a real provider's context limit.
+        contextWindow: manual ? 1_000_000 : 16_000,
         maxTokens: 1024,
       },
     ],
     streamSimple(model, context) {
       const stream = createAssistantMessageEventStream();
       const last = context.messages.at(-1);
-      const review = last?.role === "user";
-      const userText = !review
+      const userTurn = last?.role === "user";
+      const userText = !userTurn
         ? ""
         : typeof last.content === "string"
           ? last.content
@@ -93,6 +121,7 @@ export default function fixture(pi: ExtensionAPI) {
               .map((block) => (block.type === "text" ? block.text : ""))
               .join("\n");
       const requestedTool = requestedFixtureTool(userText);
+      const review = userTurn && (!manual || requestedTool !== undefined);
       const exportContext = userText.includes("context export");
       const readPath = userText.includes("warning read")
         ? "warning-read.txt"
@@ -167,7 +196,12 @@ export default function fixture(pi: ExtensionAPI) {
                     ? "SMOKE_STEERING_DELIVERED_ONCE"
                     : readCompletion
                       ? `${readCompletion}_SUCCEEDED`
-                      : "Fixture turn finished",
+                      : manual &&
+                          userTurn &&
+                          (userText.trim() === "help" ||
+                            userText.trimStart().startsWith("fixture-tool"))
+                        ? SMOKE_HELP
+                        : "Fixture turn finished",
                 },
               ],
           api: model.api,

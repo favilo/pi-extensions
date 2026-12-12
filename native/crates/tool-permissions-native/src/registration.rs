@@ -4,12 +4,16 @@ use crate::tool_call::{
 };
 use crate::{CONTRACT_VERSION, validate_nonce};
 use napi::bindgen_prelude::{
-    CallbackContext, Either, Either3, FnArgs, Function, JsObjectValue, Object, PromiseRaw, Unknown,
+    CallbackContext, Either, Either3, FnArgs, Function, FunctionRef, JsObjectValue, Object,
+    PromiseRaw, Unknown,
 };
 use napi::{Env, Error, JsValue, Result};
 use parking_lot::Mutex;
-use pi_api::{Bridge, NodeHost, OnCallback, ProjectConfig, ScopedPi, TextDiff};
-use std::{rc::Rc, sync::Arc};
+use path::write::Mutation;
+use pi_api::{
+    Bridge, EditDryRun, EditEngine, NodeHost, OnCallback, ProjectConfig, ScopedPi, TextDiff,
+};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 pub struct RegistrationBridge<'env> {
     bridge: Bridge<'env>,
@@ -38,13 +42,19 @@ impl<'env> RegistrationBridge<'env> {
             .bridge
             .source()
             .ok_or_else(|| Error::from_reason("authorizeToolCall bridge is unavailable"))?;
-        let callback = source.get_named_property::<Function<FnArgs<(Unknown<'static>, Unknown<'static>)>, Unknown<'static>>>("authorizeToolCall")?.create_ref()?;
-        let authorization = ToolAuthorization {
+        let callback = source
+            .get_named_property::<Function<AuthorizationArgs, Unknown<'static>>>(
+                "authorizeToolCall",
+            )?
+            .create_ref()?;
+        let authorization = Rc::new(ToolAuthorization {
             project,
             node,
             tui: TuiPresenter::from_bridge(source)?,
             diff: TextDiff::from_bridge(&source)?,
-        };
+            edit: EditEngine::from_bridge(&source)?,
+            fallback: callback,
+        });
         let handler = self.bridge.env().create_function_from_closure(
             "rustToolPermissionsCall",
             move |ctx| {
@@ -88,30 +98,19 @@ impl<'env> RegistrationBridge<'env> {
                             return Ok(decision);
                         }
                     }
+                    AuthorizationRoute::EditPath => {
+                        if let Some(decision) = authorization.resolve_edit(
+                            *ctx.env,
+                            event,
+                            ctx.get(1)?,
+                            is_active.clone(),
+                        )? {
+                            return Ok(decision);
+                        }
+                    }
                     AuthorizationRoute::TransitionalAuthorization => {}
                 }
-                if !is_active() {
-                    return PromiseRaw::resolve(
-                        ctx.env,
-                        Either3::A(blocked(*ctx.env, "Permission session is closed.")?),
-                    );
-                }
-                let context: Unknown = ctx.get(1)?;
-                let result = callback
-                    .borrow_back(ctx.env)?
-                    .call(FnArgs::from((event.to_unknown(), context)))?;
-                let active = is_active.clone();
-                let promise = PromiseRaw::resolve(ctx.env, result)?.then(move |settled| {
-                    if active() {
-                        Ok(Either3::B(settled.value))
-                    } else {
-                        Ok(Either3::A(blocked(
-                            settled.env,
-                            "Permission session is closed.",
-                        )?))
-                    }
-                })?;
-                Ok(promise)
+                authorization.delegate(*ctx.env, event, ctx.get(1)?, is_active.clone())
             },
         )?;
         self.bridge
@@ -209,15 +208,133 @@ impl<'env> RegistrationBridge<'env> {
 }
 
 type ToolCallOutcome = Either3<Object<'static>, Unknown<'static>, ()>;
+type PendingToolCall = PromiseRaw<'static, ToolCallOutcome>;
+type AuthorizationArgs = FnArgs<(Unknown<'static>, Unknown<'static>)>;
 
 struct ToolAuthorization {
     project: Option<ProjectConfig>,
     node: Rc<NodeHost>,
     tui: Option<TuiPresenter>,
     diff: Option<TextDiff>,
+    edit: Option<EditEngine>,
+    fallback: FunctionRef<AuthorizationArgs, Unknown<'static>>,
 }
 
 impl ToolAuthorization {
+    fn delegate(
+        &self,
+        env: Env,
+        event: Object<'static>,
+        context: Unknown<'static>,
+        active: impl Fn() -> bool + 'static,
+    ) -> Result<PendingToolCall> {
+        if !active() {
+            return closed_session(env);
+        }
+        let result = self
+            .fallback
+            .borrow_back(&env)?
+            .call(FnArgs::from((event.to_unknown(), context)))?;
+        PromiseRaw::resolve(&env, result)?.then(move |settled| {
+            if active() {
+                Ok(Either3::B(settled.value))
+            } else {
+                Ok(Either3::A(blocked(
+                    settled.env,
+                    "Permission session is closed.",
+                )?))
+            }
+        })
+    }
+
+    fn resolve_edit(
+        self: &Rc<Self>,
+        env: Env,
+        event: Object<'static>,
+        context: Object<'static>,
+        active: impl Fn() -> bool + Clone + 'static,
+    ) -> Result<Option<PendingToolCall>> {
+        let (Some(project), Some(engine)) = (&self.project, &self.edit) else {
+            return Ok(None);
+        };
+        let (destination, pending) =
+            match path::edit::start(env, &self.node, project, engine, &event, &context)? {
+                path::edit::Preflight::Delegate => return Ok(None),
+                path::edit::Preflight::Deny(reason) => {
+                    return PromiseRaw::resolve(&env, Either3::A(blocked(env, &reason)?)).map(Some);
+                }
+                path::edit::Preflight::Pending(destination, pending) => (destination, pending),
+            };
+        let pending = pending.catch(|_: CallbackContext<Unknown>| {
+            Ok(EditDryRun::A(path::edit::UNAVAILABLE.into()))
+        })?;
+        // The bound JS receiver owns the event and context until the promise settles.
+        let mut call = Object::new(&env)?;
+        call.set_named_property("event", event)?;
+        call.set_named_property("context", context)?;
+        let authorization = Rc::clone(self);
+        let destination = Cell::new(Some(destination));
+        let resume = env.create_function_from_closure("authorizePreflightedEdit", move |ctx| {
+            let (call, preflight): (Object, EditDryRun) = (ctx.this()?, ctx.get(0)?);
+            let event = call.get_named_property("event")?;
+            let context: Object = call.get_named_property("context")?;
+            let env = *ctx.env;
+            if !active() {
+                return closed_session(env);
+            }
+            let (Some(destination), Some(project)) =
+                (destination.take(), authorization.project.as_ref())
+            else {
+                return PromiseRaw::resolve(
+                    &env,
+                    Either3::A(blocked(env, path::edit::UNAVAILABLE)?),
+                );
+            };
+            let decision = match preflight {
+                Either::A(reason) => {
+                    path::edit::audit_denial(
+                        env,
+                        &authorization.node,
+                        &destination,
+                        &event,
+                        &reason,
+                    )?;
+                    ToolDecision::Deny(reason.into())
+                }
+                Either::B(contents) => path::write::authorize(
+                    env,
+                    &authorization.node,
+                    project,
+                    &event,
+                    &context,
+                    authorization.tui.is_some(),
+                    (
+                        Mutation::Edit(&destination, contents),
+                        authorization.diff.as_ref(),
+                    ),
+                )?,
+            };
+            match authorization.present(
+                env,
+                decision,
+                context,
+                EDIT_PRESENTATION_ERROR,
+                active.clone(),
+            )? {
+                Some(decision) => Ok(decision),
+                None => authorization.delegate(env, event, context.to_unknown(), active.clone()),
+            }
+        })?;
+        let then: Function<Function<EditDryRun, PendingToolCall>, PendingToolCall> =
+            pending.get_named_property("then")?;
+        let result = then.apply(pending, resume.bind(call)?)?;
+        result
+            .catch(|error: CallbackContext<Unknown>| {
+                Ok(Either3::A(blocked(error.env, path::edit::UNAVAILABLE)?))
+            })
+            .map(Some)
+    }
+
     fn resolve_tool(
         &self,
         env: Env,
@@ -255,12 +372,23 @@ impl ToolAuthorization {
                     event,
                     &context,
                     tui_available,
-                    self.diff.as_ref(),
+                    (Mutation::Write, self.diff.as_ref()),
                 )?,
                 "Could not present write permission review.",
             ),
             _ => return Ok(None),
         };
+        self.present(env, decision, context, presentation_error, active)
+    }
+
+    fn present(
+        &self,
+        env: Env,
+        decision: ToolDecision,
+        context: Object<'static>,
+        presentation_error: &'static str,
+        active: impl Fn() -> bool + Clone + 'static,
+    ) -> Result<Option<PendingToolCall>> {
         match decision {
             ToolDecision::Allow if active() => PromiseRaw::resolve(&env, Either3::C(())).map(Some),
             ToolDecision::Deny(reason) => {
@@ -283,6 +411,15 @@ impl ToolAuthorization {
             _ => Ok(None),
         }
     }
+}
+
+const EDIT_PRESENTATION_ERROR: &str = "Could not present edit permission review.";
+
+fn closed_session(env: Env) -> Result<PendingToolCall> {
+    PromiseRaw::resolve(
+        &env,
+        Either3::A(blocked(env, "Permission session is closed.")?),
+    )
 }
 
 fn finish_tool_review(

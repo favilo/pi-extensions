@@ -77,11 +77,15 @@ export function renderBackgroundBashMonitorMessage(
 export function renderBackgroundBashLaunchCall(
   args: { command?: string; monitor?: boolean },
   theme: Theme,
+  fullCommand = false,
 ): Text {
   const command = args.command ?? "";
   const firstLine = command.split("\n")[0] ?? "";
-  const display =
-    firstLine.length > 77 ? `${firstLine.slice(0, 77)}...` : firstLine;
+  const display = fullCommand
+    ? command
+    : firstLine.length > 77
+      ? `${firstLine.slice(0, 77)}...`
+      : firstLine;
   const labels = [theme.fg("accent", "background: true")];
   if (args.monitor === true) labels.push(theme.fg("accent", "monitor: true"));
   const commandLine = `${theme.fg("toolTitle", theme.bold("$ "))}${display}`;

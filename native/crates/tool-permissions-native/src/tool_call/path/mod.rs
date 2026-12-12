@@ -1,5 +1,6 @@
 //! Authorization for tool calls that operate on a filesystem path.
 
+pub(crate) mod edit;
 mod preview;
 pub(crate) mod read;
 pub(crate) mod write;

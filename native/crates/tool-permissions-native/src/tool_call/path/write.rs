@@ -1,6 +1,9 @@
-//! Native path and policy decisions for registered writes.
+//! Native path and policy decisions for registered writes and edits.
 
-use super::{PathAudit, adopt_decision, normalized_arguments, preview::prepare_write_preview};
+use super::{
+    PathAudit, adopt_decision, normalized_arguments,
+    preview::{prepare_edit_preview, prepare_write_preview},
+};
 use crate::contract::{PathTrustResponse, PermissionDecision};
 use crate::path_trust::evaluate_in_session;
 use crate::policy::{PathArgumentPolicy, decision_for_path_arguments};
@@ -11,7 +14,63 @@ use crate::tool_call::{
 };
 use napi::bindgen_prelude::{JsObjectValue, Object};
 use napi::{Env, Result};
-use pi_api::{NodeHost, ProjectConfig, TextDiff};
+use pi_api::{EditContents, NodeHost, ProjectConfig, TextDiff};
+
+pub(crate) struct Destination {
+    pub(super) target: PathTrustResponse,
+    pub(super) requested: String,
+    pub(super) cwd: String,
+}
+
+pub(crate) enum Mutation<'a> {
+    Write,
+    Edit(&'a Destination, EditContents),
+}
+
+impl Mutation<'_> {
+    fn tool(&self) -> ReviewTool {
+        match self {
+            Self::Write => ReviewTool::Write,
+            Self::Edit(..) => ReviewTool::Edit,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct PathResolutionDenial(pub(super) String);
+
+pub(super) fn resolve_destination(
+    env: Env,
+    node: &NodeHost,
+    project: &ProjectConfig,
+    input: &Object,
+    cwd: String,
+    tool: ReviewTool,
+) -> std::result::Result<Destination, PathResolutionDenial> {
+    let name = tool.name();
+    let requested = input
+        .get::<String>("path")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    match evaluate_in_session(env, node.file_system(), project, name, &cwd, &requested) {
+        Ok(target) => Ok(Destination {
+            target,
+            requested,
+            cwd,
+        }),
+        Err(error) => {
+            let reason = format!("Blocked {name}: {error}");
+            PathAudit::new(env, node, tool, &cwd).record(
+                None,
+                "deny_path_resolution",
+                Some(&reason),
+            );
+            Err(PathResolutionDenial(reason))
+        }
+    }
+}
 
 pub(crate) fn authorize(
     env: Env,
@@ -20,25 +79,30 @@ pub(crate) fn authorize(
     event: &Object,
     context: &Object,
     tui_available: bool,
-    formatter: Option<&TextDiff>,
+    presentation: (Mutation<'_>, Option<&TextDiff>),
 ) -> Result<ToolDecision> {
+    let (mutation, formatter) = presentation;
+    let tool = mutation.tool();
     let mut input: Object = event.get_named_property("input")?;
-    let cwd: String = context.get_named_property("cwd")?;
-    let audit = PathAudit::new(env, node, ReviewTool::Write, &cwd);
-    let requested = input
-        .get::<String>("path")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let fs = node.file_system();
-    let target = match evaluate_in_session(env, fs, project, "write", &cwd, &requested) {
-        Ok(target) => target,
-        Err(error) => {
-            let reason = format!("Blocked write: {error}");
-            audit.record(None, "deny_path_resolution", Some(&reason));
-            return Ok(ToolDecision::Deny(reason.into()));
+    let resolved;
+    let (destination, edit) = match mutation {
+        Mutation::Write => {
+            let cwd = context.get_named_property("cwd")?;
+            resolved = match resolve_destination(env, node, project, &input, cwd, tool) {
+                Ok(destination) => destination,
+                Err(denial) => return Ok(ToolDecision::Deny(denial.0.into())),
+            };
+            (&resolved, None)
         }
+        Mutation::Edit(destination, contents) => (destination, Some(contents)),
     };
+    let Destination {
+        target,
+        requested,
+        cwd,
+    } = destination;
+    let audit = PathAudit::new(env, node, tool, cwd);
+    let fs = node.file_system();
     let Ok(Some((arguments, normalized))) = normalized_arguments(env, &input, &target.path) else {
         return Ok(ToolDecision::Delegate);
     };
@@ -59,7 +123,7 @@ pub(crate) fn authorize(
         Ok(configured) => configured,
         Err(PolicyError::Diagnostic(diagnostic)) => {
             let decision =
-                diagnostic.into_decision(env, node, event, context, cwd, tui_available)?;
+                diagnostic.into_decision(env, node, event, context, cwd.clone(), tui_available)?;
             return adopt_decision(&mut input, &target.path, decision);
         }
         Err(_) => return Ok(ToolDecision::Delegate),
@@ -70,30 +134,30 @@ pub(crate) fn authorize(
             && !matches!(configured, ScopedDecision::Deny)
             && target.decision != PermissionDecision::Deny
     }) {
-        let decision = PolicyWarning::for_path(
-            cwd,
-            target.path.clone(),
-            diagnostic.clone(),
-            ReviewTool::Write,
-        )
-        .into_review(event, context, tui_available)?;
+        let decision =
+            PolicyWarning::for_path(cwd.clone(), target.path.clone(), diagnostic.clone(), tool)
+                .into_review(event, context, tui_available)?;
         return adopt_decision(&mut input, &target.path, decision);
     }
-    let outcome = match terminal_outcome(env, node, &target, &configured, &requested, headless)? {
+    let outcome = match terminal_outcome(env, node, target, &configured, requested, headless, tool)?
+    {
         WriteOutcome::Settled(outcome) => outcome,
         WriteOutcome::Review if context.get::<bool>("hasUI")? == Some(true) => {
-            let Ok(Some(preview)) =
-                prepare_write_preview(env, fs, formatter, &target.path, &normalized)
-            else {
+            let preview = match edit {
+                Some(contents) => prepare_edit_preview(env, formatter, &target.path, &contents),
+                None => prepare_write_preview(env, fs, formatter, &target.path, &normalized),
+            };
+            let Ok(Some(preview)) = preview else {
                 return Ok(ToolDecision::Delegate);
             };
-            let Some(review) = DestinationReview::prepare_write(
+            let Some(review) = DestinationReview::prepare_mutation(
                 event,
-                &cwd,
+                cwd,
                 &target.path,
-                &requested,
+                requested,
                 &normalized,
                 preview,
+                tool,
             )?
             else {
                 return Ok(ToolDecision::Delegate);
@@ -137,13 +201,15 @@ fn terminal_outcome(
     configured: &ScopedDecision,
     requested: &str,
     headless: bool,
+    tool: ReviewTool,
 ) -> Result<WriteOutcome> {
+    let name = tool.name();
     if matches!(configured, ScopedDecision::Deny)
         || (target.decision == PermissionDecision::Deny && !target.aiignore_match)
     {
         return Ok(WriteOutcome::Settled(TerminalOutcome::denied(
             "deny_pattern",
-            "Blocked write: arguments match a configured deny rule.",
+            format!("Blocked {name}: arguments match a configured deny rule."),
         )));
     }
     if target.decision == PermissionDecision::Deny {
@@ -153,13 +219,13 @@ fn terminal_outcome(
         let display = if requested.is_empty() { "." } else { requested };
         return Ok(WriteOutcome::Settled(TerminalOutcome::denied(
             "deny_aiignore",
-            format!("Blocked write: {display} is matched by {ignore}."),
+            format!("Blocked {name}: {display} is matched by {ignore}."),
         )));
     }
     if let Some(diagnostic) = &target.diagnostic {
         return Ok(WriteOutcome::Settled(TerminalOutcome::denied(
             "deny_policy_error",
-            format!("Blocked write: {diagnostic}"),
+            format!("Blocked {name}: {diagnostic}"),
         )));
     }
     if matches!(configured, ScopedDecision::Allow(_))
@@ -177,7 +243,9 @@ fn terminal_outcome(
         })),
         Ok(false) if headless => Ok(WriteOutcome::Settled(TerminalOutcome::denied(
             "deny_no_ui",
-            "Blocked write: file edits require explicit interactive permission or an allow rule.",
+            format!(
+                "Blocked {name}: file edits require explicit interactive permission or an allow rule."
+            ),
         ))),
         Ok(false) => Ok(WriteOutcome::Review),
         Err(_) => Ok(WriteOutcome::Delegate),

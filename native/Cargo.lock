@@ -526,6 +526,7 @@ name = "pi-api"
 version = "0.1.0"
 dependencies = [
  "napi",
+ "napi-derive",
  "parking_lot",
  "thiserror 2.0.21",
 ]

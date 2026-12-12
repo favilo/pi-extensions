@@ -4,6 +4,7 @@
 //! callbacks, such as path canonicalization, live here too.
 
 mod bridge;
+mod edit_engine;
 mod editor_host;
 mod node_host;
 mod on_callback;
@@ -15,6 +16,7 @@ mod text_diff;
 mod ui_host;
 
 pub use bridge::{Bridge, CallbackPresence};
+pub use edit_engine::{EditContents, EditDryRun, EditEngine, EditPair};
 pub use editor_host::ExternalEditor;
 pub use node_host::{NodeFileSystem, NodeHost};
 pub use on_callback::OnCallback;

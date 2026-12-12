@@ -24,7 +24,7 @@ type NativeRegistrationHost = Pick<
   "on" | "registerCommand" | "registerEntryRenderer"
 >;
 
-type NativePathReviewTool = "read" | "grep" | "find" | "ls" | "write";
+type NativePathReviewTool = "read" | "grep" | "find" | "ls" | "write" | "edit";
 
 type NativeDestinationReview = {
   toolCallId: string;
@@ -57,6 +57,11 @@ export type NativeRegistrationBridge = {
   discardSteering?(toolCallId: string): boolean;
   /** Temporary host boundary for UI, filesystem, and Pi-specific authorization behavior. */
   authorizeToolCall?(event: unknown, context: unknown): unknown;
+  /** Pi's edit engine without writing to disk. A string is the engine error. */
+  editPreflight?(
+    path: string,
+    edits: import("./edit-preflight.ts").EditPair[],
+  ): Promise<import("./edit-preflight.ts").EditDryRun>;
   /** Pi’s diff formatting primitives; Rust decides what to review or deny. */
   diffPreview?: {
     generate(before: string, after: string, contextLines: number): string;

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -14,6 +15,35 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const launcher = fileURLToPath(new URL("./pi-workspace.sh", import.meta.url));
+
+test("prepare-only mode leaves a complete overlay for its caller to clean up", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-workspace-prepare-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const agent = join(root, "agent");
+  const workspace = join(root, "workspace");
+  mkdirSync(agent);
+  mkdirSync(workspace);
+  writeFileSync(join(agent, "settings.json"), "{}");
+  writeFileSync(join(workspace, "package.json"), '{"name":"pi-extensions"}');
+
+  const overlay = execFileSync("bash", [launcher], {
+    cwd: workspace,
+    env: {
+      ...process.env,
+      TMPDIR: root,
+      PI_CODING_AGENT_DIR: agent,
+      PI_EXTENSIONS_PREPARE_ONLY: "1",
+    },
+    encoding: "utf8",
+  }).trim();
+
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(overlay, "settings.json"), "utf8")),
+    {
+      packages: [realpathSync(workspace)],
+    },
+  );
+});
 
 test(
   "workspace Pi keeps relative local packages and their filters",

@@ -24,7 +24,12 @@ import {
   createReadTool,
   createWriteTool,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import {
+  Container,
+  Spacer,
+  Text,
+  type Component,
+} from "@earendil-works/pi-tui";
 import { registerPublishedTool } from "../tool-registry/index.ts";
 import { registerBackgroundBash } from "../background-bash/index.ts";
 import {
@@ -81,6 +86,19 @@ function withSteering(
     ? `${theme.fg("warning", `steering: ${steering}`)}\n`
     : "";
   return new Text(leading + text, 0, 0);
+}
+
+function renderPendingDiff(
+  call: Component,
+  preview: string,
+  expanded: boolean,
+): Component {
+  if (!expanded) return call;
+  const card = new Container();
+  card.addChild(call);
+  card.addChild(new Spacer(1));
+  card.addChild(new Text(preview.replace(/^Path:[^\n]*\n\n/, ""), 0, 0));
+  return card;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -358,6 +376,8 @@ export default function (pi: ExtensionAPI) {
   const originalEdit = createEditTool(cwd);
   registerPublishedTool(pi, {
     name: "edit",
+    renderPendingPermission: (_args, _theme, context, preview, normal) =>
+      renderPendingDiff(normal, preview, context.expanded),
     label: "edit",
     description: originalEdit.description,
     parameters: withReasonParameter(originalEdit.parameters),
@@ -429,6 +449,8 @@ export default function (pi: ExtensionAPI) {
   const originalWrite = createWriteTool(cwd);
   registerPublishedTool(pi, {
     name: "write",
+    renderPendingPermission: (_args, _theme, context, preview, normal) =>
+      renderPendingDiff(normal, preview, context.expanded),
     label: "write",
     description: originalWrite.description,
     parameters: withReasonParameter(originalWrite.parameters),

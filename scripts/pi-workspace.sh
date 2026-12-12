@@ -127,6 +127,8 @@ jq --argjson packages "$new_packages" '.packages = $packages' "$agent_dir/settin
 mv "$tmp_settings" "$overlay/settings.json"
 
 if [[ "${PI_EXTENSIONS_PREPARE_ONLY:-}" == 1 ]]; then
+  # The caller now owns the overlay lifetime.
+  trap - EXIT
   printf '%s\n' "$overlay"
   exit 0
 fi

@@ -5,16 +5,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 command -v agent-tui >/dev/null
 command -v jq >/dev/null
 scratch=$(mktemp -d)
-session=
-
-tui() {
-  agent-tui "$@" --session "$session"
-}
+source "$root/scripts/lib/agent-tui.sh"
 
 cleanup() {
-  if [[ -n $session ]]; then
-    tui kill --yes >/dev/null || true
-  fi
+  tui_close
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
@@ -29,7 +23,7 @@ printf '# permissions smoke editor\n' >> "$1"
 printf 'SMOKE_EDITOR_SAVED\n'
 EOF
 chmod +x "$scratch/editor"
-launch=$(agent-tui run --format json --rows 60 --cwd "$scratch/project" \
+tui_start --rows 60 --cwd "$scratch/project" \
   --env "HOME=$scratch" --env "PI_CODING_AGENT_DIR=$scratch/agent" \
   --env PI_OFFLINE=1 --env "VISUAL=$scratch/editor" \
   --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
@@ -37,30 +31,7 @@ launch=$(agent-tui run --format json --rows 60 --cwd "$scratch/project" \
   node -- --experimental-import-meta-resolve "$root/node_modules/.bin/pi" \
   --no-session --no-extensions --no-skills \
   --no-prompt-templates --no-themes --model permissions-smoke/fixture \
-  -e "$root/scripts/permissions-tui-fixture.ts")
-session=$(jq -er '.session_id // .data.session_id' <<< "$launch")
-
-wait_for() {
-  if ! tui wait --assert --timeout 5000 "$@"; then
-    tui screenshot >&2
-    return 1
-  fi
-}
-
-press() {
-  tui press "$1" >/dev/null
-  tui screenshot >/dev/null
-}
-
-submit() {
-  type_text "$1"
-  press Enter
-}
-
-type_text() {
-  tui type "$1" >/dev/null
-  tui screenshot >/dev/null
-}
+  -e "$root/scripts/permissions-tui-fixture.ts"
 
 assert_preview_copies() {
   local screen

@@ -57,6 +57,14 @@ required absolute-path form.
   error type. Convert the typed error to the NAPI error only at the export
   boundary.
 
+## Terminal UI testing
+
+Use `just smoke` for a manual Pi session with the configured plugins and an
+offline fixture provider. For scripted `agent-tui` checks, source
+[`scripts/lib/agent-tui.sh`](scripts/lib/agent-tui.sh) and use its launch, input,
+assertion, screenshot, and cleanup helpers. Set `TUI_SUBMIT_KEY` to the binding
+under test. Inspect the full pending screen before sending an approval or denial.
+
 ## TDD
 
 RED results must prove a behavioral contract failure. `module_not_found`,

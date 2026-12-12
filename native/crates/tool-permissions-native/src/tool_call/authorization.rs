@@ -11,6 +11,7 @@ pub(crate) enum AuthorizationRoute {
     ResultExport,
     ReadPath(ReviewTool),
     WritePath,
+    EditPath,
     TransitionalAuthorization,
 }
 
@@ -26,6 +27,7 @@ impl AuthorizationRoute {
             "find" => Ok(Self::ReadPath(ReviewTool::Find)),
             "ls" => Ok(Self::ReadPath(ReviewTool::Ls)),
             "write" => Ok(Self::WritePath),
+            "edit" => Ok(Self::EditPath),
             "subagent_result" => Ok(if requests_file_export(event)? {
                 Self::ResultExport
             } else {

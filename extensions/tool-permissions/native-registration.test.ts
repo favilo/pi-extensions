@@ -32,6 +32,7 @@ import {
   parsePermissionsTypescript,
   permissionDecision,
 } from "./config.ts";
+import { dryRunEdit, type EditPair } from "./edit-preflight.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
 import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 import { createPromptInteraction } from "./native-prompt-queue.ts";
@@ -250,6 +251,7 @@ function createExportFixture(
       },
       presentPermissionReview: options.presentPermissionReview,
       diffPreview: options.diffPreview,
+      editPreflight: dryRunEdit,
       projectConfig: {
         agentDir: () => root,
         configDirName: ".pi",
@@ -309,6 +311,14 @@ function createExportFixture(
       );
       return { result, delegated, path: input.path };
     },
+    async editPath(path: string, edits: EditPair[], context = {}) {
+      const input = { path, edits };
+      const result = await toolCall(
+        { toolName: "edit", toolCallId: "edit", input },
+        { cwd, hasUI: false, ...context },
+      );
+      return { result, delegated, path: input.path };
+    },
     expectedPath: join(realpathSync(cwd), "export.json"),
     readAudit: () =>
       JSON.parse(
@@ -318,6 +328,102 @@ function createExportFixture(
         ),
       ),
   };
+}
+
+test("Rust blocks an inapplicable edit before configured allow and YOLO", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\nallow = [{}]\n",
+  );
+  const file = join(fixture.root, "project", "nested", "existing.txt");
+  writeFileSync(file, "original\n");
+  const path = realpathSync(file);
+
+  const edits = [{ oldText: "missing text", newText: "replacement" }];
+  const diagnostic = await dryRunEdit(path, edits);
+  assert.equal(typeof diagnostic, "string");
+  const edit = await fixture.editPath("existing.txt", edits);
+
+  assert.equal(edit.delegated, false);
+  assert.equal(edit.path, path);
+  assert.ok(edit.result && typeof edit.result === "object");
+  assert.ok("block" in edit.result && "reason" in edit.result);
+  assert.equal(edit.result.block, true);
+  assert.equal(edit.result.reason, diagnostic);
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "edit");
+  assert.equal(audit.decision, "deny_preflight");
+  assert.equal(audit.path, path);
+  assert.equal(audit.reason, edit.result.reason);
+  assert.equal(readFileSync(file, "utf8"), "original\n");
+});
+
+test("Rust reviews a valid edit with Pi's diff without writing the file", async (t) => {
+  let review: unknown;
+  const fixture = createExportFixture(t, {
+    diffPreview: {
+      generate: (before, after, contextLines) =>
+        generateDiffString(before, after, contextLines).diff,
+      render: (diff) => diff,
+    },
+    presentPermissionReview(request) {
+      review = request;
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  const file = join(fixture.root, "project", "nested", "existing.txt");
+  writeFileSync(file, "before\n");
+  const path = realpathSync(file);
+  const edits = [{ oldText: "before", newText: "after" }];
+  const edit = await fixture.editPath("existing.txt", edits, {
+    hasUI: true,
+    mode: "tui",
+  });
+
+  assert.deepEqual(edit, {
+    result: { block: true, reason: "User denied edit." },
+    delegated: false,
+    path,
+  });
+  const expectedDiff = generateDiffString("before\n", "after\n", 3).diff;
+  assert.ok(review && typeof review === "object" && "previewText" in review);
+  assert.equal(review.previewText, `Path: ${path}\n\n${expectedDiff}`);
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "edit");
+  assert.equal(audit.decision, "deny");
+  assert.equal(readFileSync(file, "utf8"), "before\n");
+});
+
+for (const policy of ["allow", "deny"]) {
+  test(`Rust settles a valid edit using the write ${policy} rule`, async (t) => {
+    const fixture = createExportFixture(t, { yolo: policy === "deny" });
+    writeFileSync(
+      join(fixture.root, "permissions.toml"),
+      `[permissions.write]\n${policy} = [{ path = 'existing[.]txt$' }]\n`,
+    );
+    const file = join(fixture.root, "project", "nested", "existing.txt");
+    writeFileSync(file, "before\n");
+    const path = realpathSync(file);
+    const edit = await fixture.editPath("existing.txt", [
+      { oldText: "before", newText: "after" },
+    ]);
+
+    assert.deepEqual(edit, {
+      result:
+        policy === "allow"
+          ? undefined
+          : {
+              block: true,
+              reason: "Blocked edit: arguments match a configured deny rule.",
+            },
+      delegated: false,
+      path,
+    });
+    const audit = fixture.readAudit();
+    assert.equal(audit.tool, "edit");
+    assert.equal(audit.decision, `${policy}_pattern`);
+  });
 }
 
 test("Rust enforces a configured write content deny before YOLO for a new file", async (t) => {

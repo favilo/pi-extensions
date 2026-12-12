@@ -35,6 +35,7 @@ pub enum ReviewTool {
     Find,
     Ls,
     Write,
+    Edit,
 }
 
 impl ReviewTool {
@@ -45,12 +46,13 @@ impl ReviewTool {
             Self::Find => "find",
             Self::Ls => "ls",
             Self::Write => "write",
+            Self::Edit => "edit",
         }
     }
 
     pub(super) fn denial(self) -> String {
         match self {
-            Self::Write => "User denied write.".into(),
+            Self::Write | Self::Edit => format!("User denied {}.", self.name()),
             path_tool => format!("User denied external {} path.", path_tool.name()),
         }
     }
@@ -126,13 +128,14 @@ impl DestinationReview {
         }))
     }
 
-    pub(super) fn prepare_write(
+    pub(super) fn prepare_mutation(
         event: &Object,
         cwd: &str,
         path: &str,
         requested: &str,
         input: &serde_json::Value,
         preview: String,
+        tool: ReviewTool,
     ) -> Result<Option<Self>> {
         let Some(tool_call_id) = review_id(event)? else {
             return Ok(None);
@@ -152,9 +155,9 @@ impl DestinationReview {
             tool_call_id: tool_call_id.into_string(),
             cwd: cwd.into(),
             path: path.into(),
-            title: format!("Allow write to {path}?"),
+            title: format!("Allow {} to {path}?", tool.name()),
             sticky_header: Some(format!("Path: {display}")),
-            tool_name: Some(ReviewTool::Write),
+            tool_name: Some(tool),
             input_json: Some(input.to_string()),
             body: format!("{prefix}{preview}"),
             preview_text: Some(preview),
