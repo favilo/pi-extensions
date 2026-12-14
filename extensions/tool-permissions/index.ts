@@ -33,7 +33,15 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { createAuditLogger } from "./audit.ts";
 import { nodeHost } from "./node-host.ts";
 import { piProjectConfig } from "./pi-project-config.ts";
@@ -215,6 +223,7 @@ type AllowPatternOption = {
   toolName: string;
   suggestedRule: PermissionRule;
   subject: string;
+  subcommands?: string[];
 };
 
 export type PermissionResult =
@@ -605,21 +614,22 @@ function diffPromptBody(
   path: string,
   oldContent: string,
   newContent: string,
-  previewError?: string,
+  options: { showPath?: boolean; error?: string } = {},
 ): { body: string; preview: string } {
-  if (previewError) {
-    const body = `Path: ${path}\n\nDiff preview unavailable: ${previewError}\n\nReview the tool request carefully before allowing it.`;
+  const prefix = options.showPath === false ? "" : `Path: ${path}\n\n`;
+  if (options.error) {
+    const body = `${prefix}Diff preview unavailable: ${options.error}\n\nReview the tool request carefully before allowing it.`;
     return { body, preview: body };
   }
 
   if (oldContent === newContent) {
-    const body = `Path: ${path}\n\nNo content changes detected.`;
+    const body = `${prefix}No content changes detected.`;
     return { body, preview: body };
   }
 
   const { diff } = generateDiffString(oldContent, newContent, 3);
   const preview = renderDiff(diff, { filePath: path });
-  const body = `Path: ${path}\n\n${preview}`;
+  const body = prefix + preview;
   return { body, preview };
 }
 
@@ -660,6 +670,12 @@ function buildFileEditPrompt(
   }
 
   const absolutePath = resolve(cwd, path);
+  const localPath = relative(cwd, absolutePath);
+  const outside =
+    localPath === ".." ||
+    localPath.startsWith(`..${sep}`) ||
+    isAbsolute(localPath);
+  const title = `Allow edit to ${outside || !localPath ? absolutePath : localPath}?`;
   const oldContent = normalizeToLF(readTextIfPresent(absolutePath));
   const normalizedEdits = edits.map((edit) => ({
     oldText: normalizeToLF(String(edit.oldText ?? "")),
@@ -668,23 +684,17 @@ function buildFileEditPrompt(
 
   try {
     const newContent = applyEditPreview(oldContent, normalizedEdits);
-    const prompt = diffPromptBody(path, oldContent, newContent);
     return {
-      title: `Allow edit to ${path}?`,
-      body: prompt.body,
-      preview: prompt.preview,
+      title,
+      ...diffPromptBody(path, oldContent, newContent, { showPath: false }),
     };
   } catch (error) {
-    const prompt = diffPromptBody(
-      path,
-      oldContent,
-      oldContent,
-      error instanceof Error ? error.message : String(error),
-    );
     return {
-      title: `Allow edit to ${path}?`,
-      body: prompt.body,
-      preview: prompt.preview,
+      title,
+      ...diffPromptBody(path, oldContent, oldContent, {
+        showPath: false,
+        error: error instanceof Error ? error.message : String(error),
+      }),
     };
   }
 }
@@ -838,11 +848,12 @@ async function presentScrollablePermission(
   };
 
   const subcommandsToSave =
-    allowPattern?.toolName === "bash" && (previewText || body)
+    allowPattern?.subcommands ??
+    (allowPattern?.toolName === "bash" && (previewText || body)
       ? evaluateBashSubcommands(previewText || body, ctx.cwd).subcommands.map(
           (s) => s.normalized,
         )
-      : [];
+      : []);
 
   const interaction = createPromptInteraction(subcommandsToSave.length);
   const restoreToolCard =
@@ -2073,7 +2084,7 @@ async function handleFileEditPermission(
     return { block: true, reason };
   }
 
-  const prompt = buildFileEditPrompt(toolName, input, ctx.cwd);
+  const prompt = buildFileEditPrompt(toolName, input, canonical.cwd);
   const result = await askScrollablePermission(
     pi,
     ctx,
@@ -2091,7 +2102,7 @@ async function handleFileEditPermission(
       suggestedRule: { path: exactPattern(absolutePath) },
       subject: absolutePath,
     },
-    `Path: ${requestedPath || absolutePath}`,
+    toolName === "edit" ? undefined : `Path: ${requestedPath || absolutePath}`,
     prompt.preview,
   );
 
@@ -2179,8 +2190,7 @@ async function handleBashPermission(
       toolCallId: ctx.toolCallId,
     },
     "Allow bash command?",
-    reasonPrefix(input) +
-      `pi wants to run this shell command.\n\n${command}\n\nRules are stored under permissions.bash in ${getUserPermissionsPath()}.`,
+    reasonPrefix(input) + `pi wants to run this shell command.\n\n${command}`,
     {
       toolName: "bash",
       suggestedRule: { command: exactPattern(command) },
@@ -2474,6 +2484,29 @@ function presentRegisteredPermissionReview(
       },
       review.title,
       review.body,
+    );
+  }
+  if ("command" in review) {
+    return askScrollablePermission(
+      pi,
+      ctx,
+      {
+        actor: { kind: "main" },
+        toolName: "bash",
+        input: JSON.parse(review.inputJson),
+        cwd: review.cwd,
+        toolCallId: review.toolCallId,
+      },
+      review.title,
+      review.body,
+      {
+        toolName: "bash",
+        suggestedRule: { command: review.suggestedPattern },
+        subject: review.command,
+        subcommands: review.subcommands,
+      },
+      undefined,
+      review.command,
     );
   }
   const toolName = review.toolName ?? "write";

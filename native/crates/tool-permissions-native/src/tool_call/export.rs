@@ -47,7 +47,7 @@ pub(crate) fn authorize(
     });
     let (decision, label, reason) = match configured {
         Ok(ScopedDecision::Allow(_)) => (ToolDecision::Allow, "allow_pattern", None),
-        Ok(ScopedDecision::Deny) => (
+        Ok(ScopedDecision::Deny(_)) => (
             ToolDecision::Deny(CONFIGURED_DENY.into()),
             "deny_pattern",
             Some(CONFIGURED_DENY),

@@ -21,7 +21,7 @@ pub(super) struct Scope<'a> {
 
 pub(super) enum ScopedDecision {
     Allow(PolicyScope),
-    Deny,
+    Deny(PolicyScope),
     Ask,
 }
 
@@ -29,7 +29,7 @@ impl ScopedDecision {
     fn from_policy(decision: PermissionDecision, scope: PolicyScope) -> Self {
         match decision {
             PermissionDecision::Allow => Self::Allow(scope),
-            PermissionDecision::Deny => Self::Deny,
+            PermissionDecision::Deny => Self::Deny(scope),
             PermissionDecision::Ask => Self::Ask,
         }
     }
@@ -76,6 +76,10 @@ impl PolicyDiagnostic {
             }),
         );
         reason
+    }
+
+    pub(super) fn scope(&self) -> PolicyScope {
+        self.scope
     }
 
     fn diagnostic(&self) -> String {

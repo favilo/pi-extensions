@@ -87,7 +87,8 @@ impl<'env> RegistrationBridge<'env> {
                     }
                     route @ (AuthorizationRoute::ResultExport
                     | AuthorizationRoute::ReadPath(_)
-                    | AuthorizationRoute::WritePath) => {
+                    | AuthorizationRoute::WritePath
+                    | AuthorizationRoute::Bash) => {
                         if let Some(decision) = authorization.resolve_tool(
                             *ctx.env,
                             &event,
@@ -363,6 +364,17 @@ impl ToolAuthorization {
                     tool,
                 )?,
                 "Could not present read permission review.",
+            ),
+            AuthorizationRoute::Bash => (
+                crate::tool_call::bash::authorize(
+                    env,
+                    &self.node,
+                    project,
+                    event,
+                    &context,
+                    tui_available,
+                )?,
+                "Could not present bash permission review.",
             ),
             AuthorizationRoute::WritePath => (
                 path::write::authorize(

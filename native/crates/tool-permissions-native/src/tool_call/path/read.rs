@@ -3,7 +3,7 @@
 use super::{PathAudit, adopt_decision, normalized_arguments};
 use crate::contract::PermissionDecision;
 use crate::path_trust::evaluate_in_session;
-use crate::policy::{PathArgumentPolicy, decision_for_path_arguments};
+use crate::policy::{ArgumentPolicy, decision_for_arguments};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::{
     ToolDecision,
@@ -53,13 +53,7 @@ pub(crate) fn authorize(
     };
     let headless = matches!(context.get::<bool>("hasUI"), Ok(Some(false)));
     let configured = match policy.decide(&target.cwd, |source| {
-        decision_for_path_arguments(
-            env,
-            source,
-            &normalized,
-            arguments,
-            PathArgumentPolicy::Read,
-        )
+        decision_for_arguments(env, source, &normalized, arguments, ArgumentPolicy::Read)
     }) {
         Ok(configured) => configured,
         Err(PolicyError::Diagnostic(diagnostic)) => {
@@ -70,7 +64,7 @@ pub(crate) fn authorize(
         // Undecidable policy remains at the legacy boundary.
         Err(_) => return Ok(ToolDecision::Delegate),
     };
-    let (decision, reason) = if matches!(configured, ScopedDecision::Deny)
+    let (decision, reason) = if matches!(configured, ScopedDecision::Deny(_))
         || (target.decision == PermissionDecision::Deny && !target.aiignore_match)
     {
         (

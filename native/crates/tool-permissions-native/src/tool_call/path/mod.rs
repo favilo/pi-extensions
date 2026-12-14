@@ -72,10 +72,5 @@ fn normalized_arguments<'env>(
         normalized.set_named_property(&key, input.get_named_property::<Unknown>(&key)?)?;
     }
     normalized.set_named_property("path", path)?;
-    let json: Object = global.get_named_property("JSON")?;
-    let stringify: Function<Unknown, Option<String>> = json.get_named_property("stringify")?;
-    Ok(stringify
-        .call(normalized.to_unknown())?
-        .and_then(|input| serde_json::from_str(&input).ok())
-        .map(|input| (normalized, input)))
+    Ok(super::argument_snapshot(env, &normalized)?.map(|input| (normalized, input)))
 }

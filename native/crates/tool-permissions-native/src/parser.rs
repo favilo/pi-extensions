@@ -259,23 +259,31 @@ fn shift_offsets(commands: &mut [ParsedSubcommand], offset: usize) -> Result<(),
     Ok(())
 }
 
-fn parse_subcommands(command: &str) -> Result<Vec<ParsedSubcommand>, (String, String)> {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BashParseFailure {
+    #[error("{0}")]
+    Parse(String),
+    #[error("{0}")]
+    Unsupported(String),
+}
+
+pub(crate) fn parse_subcommands(command: &str) -> Result<Vec<ParsedSubcommand>, BashParseFailure> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
-        return Err(("parse_error".into(), "empty command".into()));
+        return Err(BashParseFailure::Parse("empty command".into()));
     }
     let offset = command.len() - command.trim_start().len();
-    let program = parse_to_ast(trimmed).map_err(|e| ("parse_error".into(), e.to_string()))?;
+    let program = parse_to_ast(trimmed).map_err(|e| BashParseFailure::Parse(e.to_string()))?;
     let mut subcommands = Vec::new();
     program
         .statements
         .iter()
         .try_for_each(|s| walk(s, trimmed, &mut subcommands))
-        .map_err(|detail| ("unsupported_syntax".into(), detail))?;
+        .map_err(BashParseFailure::Unsupported)?;
     shift_offsets(&mut subcommands, offset)
-        .map_err(|error| ("unsupported_syntax".into(), error.to_string()))?;
+        .map_err(|error| BashParseFailure::Unsupported(error.to_string()))?;
     if subcommands.is_empty() {
-        Err(("parse_error".into(), "no subcommands found".into()))
+        Err(BashParseFailure::Parse("no subcommands found".into()))
     } else {
         Ok(subcommands)
     }
@@ -371,7 +379,7 @@ fn walk_command(
         .collect::<Result<Vec<_>, _>>()?;
 
     if let Some((payload, payload_start)) = maybe_shell_c_payload(&name, &args) {
-        let mut inner = parse_subcommands(&payload).map_err(|(_, detail)| detail)?;
+        let mut inner = parse_subcommands(&payload).map_err(|error| error.to_string())?;
         shift_offsets(&mut inner, payload_start).map_err(|error| error.to_string())?;
         output.extend(inner);
         return Ok(None);
@@ -491,7 +499,16 @@ fn walk(
 pub fn parse(request: ParseRequest) -> ParseResponse {
     match parse_subcommands(&request.command) {
         Ok(subcommands) => response(request.nonce, true, "", "", subcommands),
-        Err((reason, detail)) => response(request.nonce, false, &reason, &detail, Vec::new()),
+        Err(BashParseFailure::Parse(detail)) => {
+            response(request.nonce, false, "parse_error", &detail, Vec::new())
+        }
+        Err(BashParseFailure::Unsupported(detail)) => response(
+            request.nonce,
+            false,
+            "unsupported_syntax",
+            &detail,
+            Vec::new(),
+        ),
     }
 }
 

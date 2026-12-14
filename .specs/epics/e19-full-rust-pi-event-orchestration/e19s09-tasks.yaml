@@ -42,9 +42,13 @@ tasks:
       Ordinary edits use the same native write policy and review route after a
       read-only Pi edit dry run. Invalid edits block before configured allows
       or YOLO. Unsupported policy or presentation cases still delegate.
-      Bash authorization remains in the transitional handler. Subagent launch
-      and parent/child authorization stay in TypeScript until e24; native lookup
-      and result export stay in Rust.
+      Rust settles main-session Bash raw and subcommand denies, allows for
+      fully parsed and allowed commands, and headless approval-required denials.
+      Rust prepares and settles ordinary TUI and RPC Bash reviews and recognized
+      policy diagnostics. Unresolved compatibility and unsupported review contexts
+      still delegate. Subagent
+      launch and parent/child authorization stay in TypeScript until e24;
+      native lookup and result export stay in Rust.
   - id: 3
     description: Remove superseded policy-bearing TypeScript bridge callbacks after parity verification.
     verify: npm run check

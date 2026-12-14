@@ -1,4 +1,4 @@
-//! Builds reviews for canonical paths and policy diagnostics.
+//! Builds reviews for canonical paths, Bash commands, and policy diagnostics.
 
 mod rpc;
 mod tui;
@@ -25,6 +25,86 @@ pub(crate) struct DestinationReview {
     pub body: String,
     pub preview_text: Option<String>,
     pub suggested_pattern: String,
+}
+
+#[napi(object)]
+pub(crate) struct BashReview {
+    pub tool_call_id: String,
+    pub cwd: String,
+    pub command: String,
+    pub title: String,
+    pub body: String,
+    pub input_json: String,
+    pub suggested_pattern: String,
+    pub subcommands: Vec<String>,
+}
+
+impl BashReview {
+    pub(super) fn prepare(
+        event: &Object,
+        cwd: String,
+        command: String,
+        input: &serde_json::Value,
+        subcommands: Vec<String>,
+    ) -> Result<Option<Self>> {
+        let Some(tool_call_id) = review_id(event)? else {
+            return Ok(None);
+        };
+        let prefix = reason_prefix(input);
+        let body = format!("{prefix}pi wants to run this shell command.\n\n{command}");
+        Ok(Some(Self {
+            tool_call_id: tool_call_id.into_string(),
+            cwd,
+            suggested_pattern: exact_pattern(&command),
+            command,
+            title: "Allow bash command?".into(),
+            body,
+            input_json: input.to_string(),
+            subcommands,
+        }))
+    }
+
+    pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
+        Ok(
+            match ReviewPresentation::for_context(context, tui_available)? {
+                ReviewPresentation::Confirmation => RpcReview::prepare_bash(context, self)
+                    .map_or(ToolDecision::Delegate, ToolDecision::Rpc),
+                ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Bash(self)),
+                ReviewPresentation::Delegate => ToolDecision::Delegate,
+            },
+        )
+    }
+}
+
+enum ReviewedTarget {
+    Path { path: String, tool: ReviewTool },
+    Command(String),
+}
+
+impl ReviewedTarget {
+    fn tool(&self) -> &'static str {
+        match self {
+            Self::Path { tool, .. } => tool.name(),
+            Self::Command(_) => "bash",
+        }
+    }
+
+    fn denial(&self) -> String {
+        match self {
+            Self::Path { tool, .. } => tool.denial(),
+            Self::Command(_) => "User denied bash command.".into(),
+        }
+    }
+
+    fn audit_record(&self, cwd: &str, decision: &str) -> serde_json::Value {
+        let mut line = serde_json::json!({"tool": self.tool(), "cwd": cwd, "decision": decision});
+        let (field, value) = match self {
+            Self::Path { path, .. } => ("path", path),
+            Self::Command(command) => ("command", command),
+        };
+        line[field] = value.as_str().into();
+        line
+    }
 }
 
 #[napi(string_enum = "snake_case")]
@@ -132,7 +212,7 @@ impl DestinationReview {
         event: &Object,
         cwd: &str,
         path: &str,
-        requested: &str,
+        display: &str,
         input: &serde_json::Value,
         preview: String,
         tool: ReviewTool,
@@ -140,23 +220,21 @@ impl DestinationReview {
         let Some(tool_call_id) = review_id(event)? else {
             return Ok(None);
         };
-        let display = if requested.is_empty() {
-            path
+        let (title, sticky_header) = if matches!(tool, ReviewTool::Edit) {
+            (format!("Allow edit to {display}?"), None)
         } else {
-            requested
+            (
+                format!("Allow write to {path}?"),
+                Some(format!("Path: {display}")),
+            )
         };
-        let prefix = input
-            .get("reason")
-            .and_then(serde_json::Value::as_str)
-            .map(|reason| reason.trim_matches(ecma_whitespace))
-            .filter(|reason| !reason.is_empty())
-            .map_or_else(String::new, |reason| format!("Reason: {reason}\n\n"));
+        let prefix = reason_prefix(input);
         Ok(Some(Self {
             tool_call_id: tool_call_id.into_string(),
             cwd: cwd.into(),
             path: path.into(),
-            title: format!("Allow {} to {path}?", tool.name()),
-            sticky_header: Some(format!("Path: {display}")),
+            title,
+            sticky_header,
             tool_name: Some(tool),
             input_json: Some(input.to_string()),
             body: format!("{prefix}{preview}"),
@@ -354,6 +432,15 @@ impl PolicyWarning {
         crate::audit::storage::append_permission_record(env, node, line);
         denial
     }
+}
+
+fn reason_prefix(input: &serde_json::Value) -> String {
+    input
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map(|reason| reason.trim_matches(ecma_whitespace))
+        .filter(|reason| !reason.is_empty())
+        .map_or_else(String::new, |reason| format!("Reason: {reason}\n\n"))
 }
 
 fn ecma_whitespace(character: char) -> bool {

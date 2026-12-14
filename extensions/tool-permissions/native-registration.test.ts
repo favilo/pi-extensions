@@ -311,6 +311,13 @@ function createExportFixture(
       );
       return { result, delegated, path: input.path };
     },
+    async bash(command: string, context = {}) {
+      const result = await toolCall(
+        { toolName: "bash", toolCallId: "bash", input: { command } },
+        { cwd, hasUI: false, ...context },
+      );
+      return { result, delegated };
+    },
     async editPath(path: string, edits: EditPair[], context = {}) {
       const input = { path, edits };
       const result = await toolCall(
@@ -327,8 +334,220 @@ function createExportFixture(
           "utf8",
         ),
       ),
+    readAuditRecords: () =>
+      readFileSync(
+        join(root, ".pi", "tool-permissions", "audit-2026-07-31.log"),
+        "utf8",
+      )
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
   };
 }
+
+test("Rust blocks an invalid Bash policy before YOLO and audits the attempted command", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  const policy = join(fixture.root, "permissions.toml");
+  writeFileSync(policy, "[permissions.bash]\nallow = [{ command = '[' }]\n");
+  const command = "printf fixture";
+  const { result, delegated } = await fixture.bash(command);
+
+  assert.equal(delegated, false);
+  const records = fixture.readAuditRecords();
+  const denial = records.at(-1);
+  assert.deepEqual(result, { block: true, reason: denial?.reason });
+  assert.equal(denial?.tool, "permissions");
+  assert.equal(denial?.decision, "deny_policy_error");
+  assert.match(
+    denial?.reason,
+    /^Blocked tool call: User permission policy could not be read:/,
+  );
+  assert.ok(denial?.reason.endsWith(`\n\nPath: ${policy}`));
+  assert.equal(records.at(-2)?.command, command);
+  assert.equal(records.at(-2)?.decision, "ask");
+});
+
+test("Rust offers a one-time TUI warning for an invalid Bash policy", async (t) => {
+  let warning: unknown;
+  const fixture = createExportFixture(t, {
+    yolo: true,
+    presentPermissionReview(request) {
+      warning = request;
+      return Promise.resolve({ allowed: true, decision: "allow_once" });
+    },
+  });
+  const policy = join(fixture.root, "permissions.toml");
+  writeFileSync(policy, "[permissions.bash]\nallow = [{ command = '[' }]\n");
+
+  assert.deepEqual(
+    await fixture.bash("printf fixture", { hasUI: true, mode: "tui" }),
+    { result: undefined, delegated: false },
+  );
+  assert.ok(warning && typeof warning === "object" && "title" in warning);
+  assert.equal(warning.title, "Permission policy warning");
+  assert.equal("suggestedPattern" in warning, false);
+  const record = fixture.readAuditRecords().at(-1);
+  assert.equal(record.tool, "permissions");
+  assert.equal(record.decision, "allow_once_policy_warning");
+  assert.equal(record.path, policy);
+});
+
+test("Rust presents and settles a Bash review without delegating authorization", async (t) => {
+  let captured: unknown;
+  const fixture = createExportFixture(t, {
+    presentPermissionReview(request) {
+      captured = request;
+      return Promise.resolve({
+        allowed: false,
+        decision: "deny",
+        steering: "Use the fixture output instead.",
+      });
+    },
+  });
+  const command = "printf first\nprintf second";
+  const cwd = join(fixture.root, "project", "nested");
+  const result = await fixture.bash(command, { hasUI: true, mode: "tui" });
+
+  assert.deepEqual(result, {
+    result: {
+      block: true,
+      reason:
+        "User denied bash command. (reason: Use the fixture output instead.)",
+    },
+    delegated: false,
+  });
+  assert.deepEqual(captured, {
+    toolCallId: "bash",
+    cwd,
+    command,
+    title: "Allow bash command?",
+    body: `pi wants to run this shell command.\n\n${command}`,
+    inputJson: JSON.stringify({ command }),
+    suggestedPattern: `^${command}$`,
+    subcommands: ["printf first", "printf second"],
+  });
+  const record = fixture.readAuditRecords().at(-1);
+  assert.equal(record.tool, "bash");
+  assert.equal(record.command, command);
+  assert.equal(record.path, undefined);
+  assert.equal(record.decision, "deny");
+  assert.equal(record.steering, "Use the fixture output instead.");
+});
+
+test("Rust asks for explicit Bash approval in RPC even under a broad allow", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.bash]\nallow = [{}]\n",
+  );
+  const command = "for x in a; do printf x; done";
+  const prompts: [string, string][] = [];
+  const result = await fixture.bash(command, {
+    hasUI: true,
+    mode: "rpc",
+    sessionId: "bash-review-rpc",
+    ui: {
+      confirm(title: string, body: string) {
+        prompts.push([title, body]);
+        return Promise.resolve(false);
+      },
+    },
+  });
+
+  assert.deepEqual(result, {
+    result: { block: true, reason: "User denied bash command." },
+    delegated: false,
+  });
+  assert.deepEqual(prompts, [
+    [
+      "Allow bash command?",
+      `pi wants to run this shell command.\n\n${command}`,
+    ],
+  ]);
+  const record = fixture.readAuditRecords().at(-1);
+  assert.equal(record.command, command);
+  assert.equal(record.decision, "deny");
+});
+
+test("Rust blocks the whole Bash call when a subcommand is denied before YOLO", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.bash]\nallow = [{}]\ndeny = [{ command = '^printf second$' }]\n",
+  );
+  const command = "printf first | printf second";
+  const reason =
+    'Blocked bash command: subcommand "printf second" matches a configured deny rule.';
+
+  assert.deepEqual(await fixture.bash(command), {
+    result: { block: true, reason },
+    delegated: false,
+  });
+  const records = fixture.readAuditRecords();
+  assert.ok(
+    records.some(
+      (entry) =>
+        entry.subcommand === "printf second" &&
+        entry.decision === "deny" &&
+        entry.span?.start === 15 &&
+        entry.span?.end === command.length,
+    ),
+  );
+  assert.equal(records.at(-1)?.command, command);
+  assert.equal(records.at(-1)?.decision, "deny_pattern");
+  assert.equal(records.at(-1)?.reason, reason);
+});
+
+test("Rust settles a raw Bash deny before parsing unsupported syntax", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.bash]\ndeny = [{ command = '^for ' }]\n",
+  );
+
+  assert.deepEqual(await fixture.bash("for x in a; do printf x; done"), {
+    result: {
+      block: true,
+      reason: "Blocked bash command: arguments match a configured deny rule.",
+    },
+    delegated: false,
+  });
+  assert.equal(fixture.readAuditRecords()[0]?.source, "user");
+});
+
+test("Rust allows Bash when every parsed subcommand is allowed", async (t) => {
+  const fixture = createExportFixture(t);
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.bash]\nallow = [{ command = '^printf (first|second)$' }]\n",
+  );
+
+  assert.deepEqual(await fixture.bash("printf first | printf second"), {
+    result: undefined,
+    delegated: false,
+  });
+  assert.equal(fixture.readAuditRecords().at(-1)?.decision, "allow_pattern");
+});
+
+test("Rust never allows unparsed Bash syntax headlessly based on a broad allow or YOLO", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.bash]\nallow = [{}]\n",
+  );
+
+  assert.deepEqual(await fixture.bash("for x in a; do printf x; done"), {
+    result: {
+      block: true,
+      reason:
+        "Blocked bash command: command requires explicit interactive permission or an allow rule.",
+    },
+    delegated: false,
+  });
+  const records = fixture.readAuditRecords();
+  assert.equal(records.at(-1)?.decision, "deny_no_ui");
+  assert.match(records.at(-2)?.reason, /unsupported syntax/);
+});
 
 test("Rust blocks an inapplicable edit before configured allow and YOLO", async (t) => {
   const fixture = createExportFixture(t, { yolo: true });
@@ -388,11 +607,41 @@ test("Rust reviews a valid edit with Pi's diff without writing the file", async 
   });
   const expectedDiff = generateDiffString("before\n", "after\n", 3).diff;
   assert.ok(review && typeof review === "object" && "previewText" in review);
-  assert.equal(review.previewText, `Path: ${path}\n\n${expectedDiff}`);
+  assert.ok("title" in review);
+  assert.equal(review.title, "Allow edit to existing.txt?");
+  assert.equal("stickyHeader" in review, false);
+  assert.equal(review.previewText, expectedDiff);
   const audit = fixture.readAudit();
   assert.equal(audit.tool, "edit");
   assert.equal(audit.decision, "deny");
   assert.equal(readFileSync(file, "utf8"), "before\n");
+});
+
+test("Rust shows the canonical absolute edit target outside the current directory", async (t) => {
+  let review: unknown;
+  const fixture = createExportFixture(t, {
+    diffPreview: {
+      generate: (before, after, contextLines) =>
+        generateDiffString(before, after, contextLines).diff,
+      render: (diff) => diff,
+    },
+    presentPermissionReview(request) {
+      review = request;
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  const file = join(fixture.root, "project", "outside.txt");
+  writeFileSync(file, "before\n");
+  const edit = await fixture.editPath(
+    "../outside.txt",
+    [{ oldText: "before", newText: "after" }],
+    { hasUI: true, mode: "tui" },
+  );
+
+  assert.equal(edit.delegated, false);
+  assert.ok(review && typeof review === "object" && "title" in review);
+  assert.equal(review.title, `Allow edit to ${realpathSync(file)}?`);
+  assert.equal("stickyHeader" in review, false);
 });
 
 for (const policy of ["allow", "deny"]) {

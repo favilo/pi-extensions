@@ -6,7 +6,7 @@ use super::{
 };
 use crate::contract::{PathTrustResponse, PermissionDecision};
 use crate::path_trust::evaluate_in_session;
-use crate::policy::{PathArgumentPolicy, decision_for_path_arguments};
+use crate::policy::{ArgumentPolicy, decision_for_arguments};
 use crate::tool_call::{
     ToolDecision,
     review::{DestinationReview, PolicyWarning, ReviewTool},
@@ -112,13 +112,7 @@ pub(crate) fn authorize(
         project,
     };
     let configured = match scope.decide(&target.cwd, |source| {
-        decision_for_path_arguments(
-            env,
-            source,
-            &normalized,
-            arguments,
-            PathArgumentPolicy::Write,
-        )
+        decision_for_arguments(env, source, &normalized, arguments, ArgumentPolicy::Write)
     }) {
         Ok(configured) => configured,
         Err(PolicyError::Diagnostic(diagnostic)) => {
@@ -131,7 +125,7 @@ pub(crate) fn authorize(
     let headless = matches!(context.get::<bool>("hasUI"), Ok(Some(false)));
     if let Some(diagnostic) = target.diagnostic.as_ref().filter(|_| {
         !headless
-            && !matches!(configured, ScopedDecision::Deny)
+            && !matches!(configured, ScopedDecision::Deny(_))
             && target.decision != PermissionDecision::Deny
     }) {
         let decision =
@@ -150,11 +144,21 @@ pub(crate) fn authorize(
             let Ok(Some(preview)) = preview else {
                 return Ok(ToolDecision::Delegate);
             };
+            let relative = matches!(tool, ReviewTool::Edit)
+                .then(|| relative_edit_target(env, node, target))
+                .flatten();
+            let display = relative.as_deref().unwrap_or_else(|| {
+                if matches!(tool, ReviewTool::Edit) || requested.is_empty() {
+                    &target.path
+                } else {
+                    requested
+                }
+            });
             let Some(review) = DestinationReview::prepare_mutation(
                 event,
                 cwd,
                 &target.path,
-                requested,
+                display,
                 &normalized,
                 preview,
                 tool,
@@ -172,6 +176,21 @@ pub(crate) fn authorize(
     Ok(outcome.denial.map_or(ToolDecision::Allow, |reason| {
         ToolDecision::Deny(reason.into())
     }))
+}
+
+fn relative_edit_target(env: Env, node: &NodeHost, target: &PathTrustResponse) -> Option<String> {
+    let relative = node
+        .file_system()
+        .relative(&env, &target.cwd, &target.path)
+        .ok()?;
+    let outside = relative == ".."
+        || relative.starts_with("../")
+        || relative.starts_with('/')
+        || (!target.cwd.starts_with('/')
+            && (relative.starts_with("..\\")
+                || relative.starts_with('\\')
+                || matches!(relative.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())));
+    (!outside && !relative.is_empty()).then_some(relative)
 }
 
 enum WriteOutcome {
@@ -204,7 +223,7 @@ fn terminal_outcome(
     tool: ReviewTool,
 ) -> Result<WriteOutcome> {
     let name = tool.name();
-    if matches!(configured, ScopedDecision::Deny)
+    if matches!(configured, ScopedDecision::Deny(_))
         || (target.decision == PermissionDecision::Deny && !target.aiignore_match)
     {
         return Ok(WriteOutcome::Settled(TerminalOutcome::denied(

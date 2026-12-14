@@ -1,4 +1,4 @@
-//! Prepare the complete write preview before presentation.
+//! Prepare complete write and edit previews before presentation.
 
 use napi::{Env, Result};
 use pi_api::{EditContents, NodeFileSystem, TextDiff};
@@ -16,7 +16,10 @@ pub(super) fn prepare_write_preview(
         return Ok(None);
     };
     let original = fs.read_file(&env, path, "utf8").unwrap_or_default();
-    prepare_text_preview(env, formatter, path, original, content)
+    Ok(
+        prepare_text_preview(env, formatter, path, original, content)?
+            .map(|preview| format!("Path: {path}\n\n{preview}")),
+    )
 }
 
 pub(super) fn prepare_edit_preview(
@@ -43,14 +46,11 @@ fn prepare_text_preview(
     content: &str,
 ) -> Result<Option<String>> {
     if original == content {
-        return Ok(Some(format!(
-            "Path: {path}\n\nNo content changes detected."
-        )));
+        return Ok(Some("No content changes detected.".into()));
     }
     let Some(formatter) = formatter else {
         return Ok(None);
     };
     let diff = formatter.generate(&env, original, content, CONTEXT_LINES)?;
-    let rendered = formatter.render(&env, diff, path)?;
-    Ok(Some(format!("Path: {path}\n\n{rendered}")))
+    formatter.render(&env, diff, path).map(Some)
 }

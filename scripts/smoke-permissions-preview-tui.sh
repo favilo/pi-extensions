@@ -46,6 +46,17 @@ review_then_deny() {
   wait_for "$title"
   wait_for 'Ctrl+Y allow once'
   assert_one_copy "$@"
+  local screen
+  screen=$(active_screen)
+  if [[ $screen == *'Rule: save the reviewed exact match.'* ||
+        $screen == *'Rules are stored under permissions.bash'* ]]; then
+    printf 'Unexpected rule explanation in the active prompt:\n%s\n' "$screen" >&2
+    return 1
+  fi
+  if [[ $title == 'Allow edit to '* && $screen == *'Path: review-edit.txt'* ]]; then
+    printf 'The edit target should appear only in the title:\n%s\n' "$screen" >&2
+    return 1
+  fi
   press Ctrl+D
   wait_for --gone "$title"
 }
@@ -56,7 +67,7 @@ review_then_deny \
   'Allow write to' WRITE_HEAD WRITE_TAIL
 review_then_deny \
   'fixture-tool edit {"path":"review-edit.txt","edits":[{"oldText":"before edit","newText":"EDIT_HEAD\nEDIT_TAIL"}]}' \
-  'Allow edit to' EDIT_HEAD EDIT_TAIL
+  'Allow edit to review-edit.txt?' EDIT_HEAD EDIT_TAIL
 review_then_deny \
   'fixture-tool bash {"command":"printf BASH_HEAD\nprintf BASH_TAIL"}' \
   'Allow bash command?' BASH_HEAD BASH_TAIL

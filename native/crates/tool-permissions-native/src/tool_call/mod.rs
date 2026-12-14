@@ -1,12 +1,23 @@
 mod authorization;
+pub(crate) mod bash;
 pub(crate) mod export;
 pub(crate) mod path;
 pub(crate) mod review;
 mod scope;
 
 pub(crate) use authorization::AuthorizationRoute;
+use napi::Env;
+use napi::bindgen_prelude::{Function, JsObjectValue, JsValue, Object, Unknown};
 use review::{RpcReview, TuiReview};
 use std::{borrow::Cow, collections::HashMap};
+
+fn argument_snapshot(env: Env, arguments: &Object) -> napi::Result<Option<serde_json::Value>> {
+    let json: Object = env.get_global()?.get_named_property("JSON")?;
+    let stringify: Function<Unknown, Option<String>> = json.get_named_property("stringify")?;
+    Ok(stringify
+        .call(arguments.to_unknown())?
+        .and_then(|input| serde_json::from_str(&input).ok()))
+}
 
 pub(crate) enum ToolDecision {
     Allow,

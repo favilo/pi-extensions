@@ -12,6 +12,7 @@ pub(crate) enum AuthorizationRoute {
     ReadPath(ReviewTool),
     WritePath,
     EditPath,
+    Bash,
     TransitionalAuthorization,
 }
 
@@ -28,6 +29,7 @@ impl AuthorizationRoute {
             "ls" => Ok(Self::ReadPath(ReviewTool::Ls)),
             "write" => Ok(Self::WritePath),
             "edit" => Ok(Self::EditPath),
+            "bash" => Ok(Self::Bash),
             "subagent_result" => Ok(if requests_file_export(event)? {
                 Self::ResultExport
             } else {

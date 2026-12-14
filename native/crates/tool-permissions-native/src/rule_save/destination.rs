@@ -13,7 +13,20 @@ pub enum PolicyScope {
     Project,
 }
 
+impl std::fmt::Display for PolicyScope {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 impl PolicyScope {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Project => "project",
+        }
+    }
+
     pub(crate) fn resolve(
         self,
         env: Env,

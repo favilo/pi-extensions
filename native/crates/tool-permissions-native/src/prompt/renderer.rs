@@ -122,12 +122,6 @@ fn render_review(
     if let Some(sticky) = model.sticky_header.as_ref().filter(|text| !text.is_empty()) {
         lines.extend(style(PromptStyle::Muted, sticky.clone())?);
     }
-    if model.can_save {
-        lines.extend(style(
-            PromptStyle::Muted,
-            "Rule: save the reviewed exact match.".to_owned(),
-        )?);
-    }
     let content_width = width.saturating_sub(2).max(1);
     lines.push(String::new());
     if model.published_preview {

@@ -1,6 +1,9 @@
 //! Adapts registered permission reviews to Pi's RPC confirmation dialog.
 
-use super::{DestinationReview, PolicyWarning, ReviewTool, WarningOutcome, review_id};
+use super::{
+    BashReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget, WarningOutcome,
+    review_id,
+};
 use crate::audit::storage::append_permission_record;
 use crate::contract::PromptQueueDecision;
 use crate::prompt::QueuedConfirmation;
@@ -16,10 +19,9 @@ pub(crate) struct RpcReview {
 }
 
 enum ReviewTarget {
-    Destination {
+    Tool {
         cwd: String,
-        path: String,
-        tool: ReviewTool,
+        subject: ReviewedTarget,
     },
     Policy(PolicyWarning),
 }
@@ -39,10 +41,27 @@ impl RpcReview {
                 title: review.title,
                 body,
             },
-            target: ReviewTarget::Destination {
+            target: ReviewTarget::Tool {
                 cwd: review.cwd,
-                path: review.path,
-                tool: review.tool_name.unwrap_or(ReviewTool::Write),
+                subject: ReviewedTarget::Path {
+                    path: review.path,
+                    tool: review.tool_name.unwrap_or(ReviewTool::Write),
+                },
+            },
+        })
+    }
+
+    pub(super) fn prepare_bash(context: &Object, review: BashReview) -> Option<Self> {
+        Some(Self {
+            confirmation: QueuedConfirmation {
+                session_id: ScopedPi::session_id(context).ok()?,
+                tool_call_id: ToolCallId::parse(&review.tool_call_id).ok()?,
+                title: review.title,
+                body: review.body,
+            },
+            target: ReviewTarget::Tool {
+                cwd: review.cwd,
+                subject: ReviewedTarget::Command(review.command),
             },
         })
     }
@@ -92,7 +111,7 @@ impl RpcReview {
                         };
                         warning.settle(reply.env, &node, outcome, None)
                     }
-                    ReviewTarget::Destination { cwd, path, tool } => {
+                    ReviewTarget::Tool { cwd, subject } => {
                         let decision = match reply.value {
                             Some(PromptQueueDecision::Allow) if confirmed => "allow_once",
                             Some(PromptQueueDecision::Deny) if active() => "deny",
@@ -101,11 +120,9 @@ impl RpcReview {
                         append_permission_record(
                             reply.env,
                             &node,
-                            serde_json::json!({
-                                "tool": tool.name(), "decision": decision, "cwd": cwd, "path": path,
-                            }),
+                            subject.audit_record(&cwd, decision),
                         );
-                        (!confirmed).then(|| tool.denial())
+                        (!confirmed).then(|| subject.denial())
                     }
                 };
                 Ok(denial)

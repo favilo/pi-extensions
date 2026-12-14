@@ -49,8 +49,19 @@ type NativePolicyWarning = {
   toolName?: NativePathReviewTool;
 };
 
+type NativeBashReview = {
+  toolCallId: string;
+  cwd: string;
+  command: string;
+  title: string;
+  body: string;
+  inputJson: string;
+  suggestedPattern: string;
+  subcommands: string[];
+};
+
 export type NativePermissionReview =
-  NativeDestinationReview | NativePolicyWarning;
+  NativeDestinationReview | NativePolicyWarning | NativeBashReview;
 
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;

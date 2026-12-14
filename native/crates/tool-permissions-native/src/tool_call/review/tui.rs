@@ -1,23 +1,25 @@
 //! Adapts Rust-owned reviews to the shared Pi TUI presenter during migration.
 
-use super::{DestinationReview, PolicyWarning, ReviewTool, ToolCallId, WarningOutcome};
+use super::{
+    BashReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget, ToolCallId,
+    WarningOutcome,
+};
 use crate::rule_save::destination::PolicyScope;
-use napi::bindgen_prelude::{Either, FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
+use napi::bindgen_prelude::{Either3, FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
 use napi::{Env, JsValue, Result};
 use napi_derive::napi;
 use pi_api::NodeHost;
 use std::rc::Rc;
 
-type ReviewArguments = FnArgs<(
-    Either<DestinationReview, PolicyWarningReview>,
-    Unknown<'static>,
-)>;
+type ReviewRequest = Either3<DestinationReview, PolicyWarningReview, BashReview>;
+type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>)>;
 type ReviewPromise = PromiseRaw<'static, TuiOutcome>;
 
 pub(crate) struct TuiPresenter(FunctionRef<ReviewArguments, ReviewPromise>);
 
 pub(crate) enum TuiReview {
     Destination(DestinationReview),
+    Bash(BashReview),
     Policy {
         id: ToolCallId,
         warning: PolicyWarning,
@@ -25,10 +27,9 @@ pub(crate) enum TuiReview {
 }
 
 enum ReviewTarget {
-    Destination {
+    Tool {
         cwd: String,
-        path: String,
-        tool: ReviewTool,
+        subject: ReviewedTarget,
     },
     Policy(PolicyWarning),
 }
@@ -45,15 +46,24 @@ pub(crate) struct PolicyWarningReview {
 }
 
 impl TuiReview {
-    fn into_request(self) -> (Either<DestinationReview, PolicyWarningReview>, ReviewTarget) {
+    fn into_request(self) -> (ReviewRequest, ReviewTarget) {
         match self {
             Self::Destination(review) => {
-                let target = ReviewTarget::Destination {
+                let target = ReviewTarget::Tool {
                     cwd: review.cwd.clone(),
-                    path: review.path.clone(),
-                    tool: review.tool_name.unwrap_or(ReviewTool::Write),
+                    subject: ReviewedTarget::Path {
+                        path: review.path.clone(),
+                        tool: review.tool_name.unwrap_or(ReviewTool::Write),
+                    },
                 };
-                (Either::A(review), target)
+                (Either3::A(review), target)
+            }
+            Self::Bash(review) => {
+                let target = ReviewTarget::Tool {
+                    cwd: review.cwd.clone(),
+                    subject: ReviewedTarget::Command(review.command.clone()),
+                };
+                (Either3::C(review), target)
             }
             Self::Policy { id, warning } => {
                 let review = PolicyWarningReview {
@@ -65,7 +75,7 @@ impl TuiReview {
                     diagnostic: warning.diagnostic.clone(),
                     tool_name: warning.tool_name().map(str::to_owned),
                 };
-                (Either::B(review), ReviewTarget::Policy(warning))
+                (Either3::B(review), ReviewTarget::Policy(warning))
             }
         }
     }
@@ -98,8 +108,8 @@ impl TuiPresenter {
                     return Ok(Some("Permission session is closed.".to_owned()));
                 }
                 Ok(match target {
-                    ReviewTarget::Destination { cwd, path, tool } => {
-                        reply.value.settle(reply.env, &node, &cwd, &path, tool)
+                    ReviewTarget::Tool { cwd, subject } => {
+                        reply.value.settle(reply.env, &node, &cwd, &subject)
                     }
                     ReviewTarget::Policy(warning) => {
                         let outcome = reply.value.warning_outcome();
@@ -141,8 +151,7 @@ impl TuiOutcome {
         env: Env,
         node: &NodeHost,
         cwd: &str,
-        path: &str,
-        tool: ReviewTool,
+        subject: &ReviewedTarget,
     ) -> Option<String> {
         let (allowed, label) = match (
             self.allowed,
@@ -157,19 +166,14 @@ impl TuiOutcome {
             _ => {
                 return Some(format!(
                     "Could not verify {} permission review.",
-                    tool.name()
+                    subject.tool()
                 ));
             }
         };
-        let mut line =
-            serde_json::json!({"tool": tool.name(), "decision": label, "cwd": cwd, "path": path});
+        let mut line = subject.audit_record(cwd, label);
         if let (Some(pattern), Some(scope)) = (self.pattern, self.scope) {
             line["pattern"] = pattern.into();
-            line["scope"] = match scope {
-                PolicyScope::User => "user",
-                PolicyScope::Project => "project",
-            }
-            .into();
+            line["scope"] = scope.as_str().into();
         }
         if let Some(steering) = &self.steering {
             line["steering"] = steering.as_str().into();
@@ -180,8 +184,8 @@ impl TuiOutcome {
         } else {
             Some(
                 match self.steering.as_deref().filter(|text| !text.is_empty()) {
-                    Some(steering) => format!("{} (reason: {steering})", tool.denial()),
-                    None => tool.denial(),
+                    Some(steering) => format!("{} (reason: {steering})", subject.denial()),
+                    None => subject.denial(),
                 },
             )
         }

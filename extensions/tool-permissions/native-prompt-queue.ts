@@ -491,9 +491,6 @@ function createFallbackRenderer(
     return [
       ...styled("heading", model.title),
       ...(model.stickyHeader ? styled("muted", model.stickyHeader) : []),
-      ...(model.canSave
-        ? styled("muted", "Rule: save the reviewed exact match.")
-        : []),
       "",
       ...(model.publishedPreview
         ? styled(
