@@ -17,13 +17,14 @@ The Rust registration bridge still carries TypeScript callbacks that mix host OS
 - Change visible permission behavior, shortcuts, policy syntax, audit schema, or trust boundaries.
 - Replace Pi-owned terminal UI primitives.
 - Make NodeHost a broad untyped callback bag.
+- Port subagent launch authorization or the parent/child permission boundary before [e24](../e24-parallel-subagents-navigable-ui/epic.yaml). Keep the existing TypeScript checks until that epic revisits concurrency and approval routing. Keep the already-native result lookup and export paths in Rust.
 
 ## Acceptance criteria
 - Each remaining callback is classified as Pi-specific (`ScopedPi`), generic host OS (`NodeHost`), or obsolete.
 - NodeHost methods are typed, minimal, and fail explicitly when required capabilities are absent.
 - Rust owns the interpretation and policy for every migrated capability.
 - Parity tests prove no changed authorization, cancellation, audit, or prompt outcome, except for the approved removal of presentation-only size denials. Active reviews show the complete diff or command, while settled history may remain compact.
-- The production tool-permissions bridge contains no callback that combines host access with permission policy.
+- The production tool-permissions bridge contains no callback that combines host access with permission policy, except for the explicitly retained subagent authorization path. This exception must not authorize anything when native initialization fails.
 
 ## Implementation status
 
@@ -39,8 +40,8 @@ The Rust registration bridge still carries TypeScript callbacks that mix host OS
 ## Remaining work
 
 1. Resolve the remaining read-family policy fallbacks (TOML dialect differences and order-dependent mixed-field rules) before removing delegation. Keep the fallback when the context lacks the presentation capabilities or session identity needed by the native review queue.
-2. Migrate Bash authorization, subagent launches, other registered tools, and the shared parent/child permission boundary. Resolve export fallback cases (TOML parser differences and order-sensitive mixed-field rules) without turning an unsupported deny into a non-match or changing the policy dialect.
-3. Move shared prompt orchestration into Rust while retaining Pi's presentation and editor primitives. Remove the temporary authorization, review, steering, and preview callbacks only after their parity contracts pass.
+2. Migrate main-session Bash authorization and the remaining non-subagent tools. Resolve export fallback cases (TOML parser differences and order-sensitive mixed-field rules) without turning an unsupported deny into a non-match or changing the policy dialect.
+3. Move shared prompt orchestration into Rust while retaining Pi's presentation and editor primitives. Remove superseded authorization, review, steering, and preview callbacks after parity passes. Keep only the TypeScript paths still required by the deferred subagent behavior.
 4. Verify and accept e19s09 before e19s06 (loader-only handoff), then e19s07 (WASM trap handling).
 
 Windows end-to-end verification and changes to UNC and trusted non-POSIX path behavior are deferred at the user's direction. Retain their existing fallback and revisit if a user reports a problem.
@@ -55,4 +56,4 @@ Latest slices: RED `e8f3841f` failed in isolation; GREEN `4fa5ad2b` covers the d
 
 Write review REDs `0ba36c1d` and `9bcad537` failed in isolation. Native write reviews now include the full diff. Live single-card RED `1fbd11f0` reproduced the duplicate Bash card after building WASM in isolation. The final `agent-tui` pass used `just smoke` with the installed Pi, configured plugins, and the actual Ctrl+Y submit binding. It confirmed one complete foreground and background Bash command, Pi's native collapse and expand, correct foreground output and background completion, one edit diff, and a write preview visible through line 1,002. Strict Clippy, `npm run check`, both Pi TUI smokes, and the regression suite (473 passed, 1 skipped) passed.
 
-Edit RED `a89212c8` failed in isolation: bundled registration delegated an inapplicable edit instead of enforcing native preflight. Bundled WASM now returns Pi's exact diagnostic, applies configured allow/deny rules to valid edits, and presents the complete diff without writing the file. With the configured plugins and keybindings in `just smoke`, an inapplicable edit showed the Pi error without opening a review. A valid edit showed one complete inline diff; Ctrl+D denied it. Formatting, strict Clippy, `npm run check`, both Pi TUI smoke scripts, and the permission regressions (477 passed, 1 skipped) passed.
+Edit RED `a89212c8` failed in isolation and GREEN `44035516` passed: bundled registration delegated an inapplicable edit instead of enforcing native preflight. Bundled WASM now returns Pi's exact diagnostic, applies configured allow/deny rules to valid edits, and presents the complete diff without writing the file. With the configured plugins and keybindings in `just smoke`, an inapplicable edit showed the Pi error without opening a review. A valid edit showed one complete inline diff; Ctrl+D denied it. Formatting, strict Clippy, `npm run check`, both Pi TUI smoke scripts, and the permission regressions (477 passed, 1 skipped) passed.

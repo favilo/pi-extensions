@@ -22,7 +22,7 @@ tasks:
         - Fail closed
         - Security Review
   - id: 2
-    description: Remove remaining TypeScript callback registration, policy-bearing bridge methods, permission behavior, and fallback paths. Preserve only the typed policy-free host capabilities in the single handoff.
+    description: Remove superseded TypeScript callback registration, permission handlers, bridge methods, and fallback paths. Preserve typed policy-free host capabilities and an explicit adapter for the subagent checks deferred to e24.
     verify: npm run check
     risk: P0
     security: high
