@@ -566,6 +566,47 @@ test(
   },
 );
 
+test("Rust saves only the prepared subcommands of an activated Bash review", async (t) => {
+  const fixture = createExportFixture(t, {
+    presentPermissionReview(_review, _context, activation) {
+      assert.ok(activation);
+      assert.equal(activation.interaction.openSubcommands(), true);
+      const save = activation.interaction.persistRule(
+        "subcommands",
+        {
+          cwd: fixture.root,
+          scope: "user",
+          tool: "bash",
+          subcommands: ["printf substitute", "printf unused"],
+        },
+        nodeHost,
+        {
+          agentDir: () => fixture.root,
+          configDirName: ".pi",
+          trustEntry: () => null,
+        },
+      );
+      assert.equal(save.outcome, "saved_for_future");
+      assert.equal(save.count, 2);
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+
+  const review = await fixture.bash("printf first && printf second", {
+    mode: "tui",
+    hasUI: true,
+    sessionId: "bound-subcommand-save",
+  });
+  assert.deepEqual(review, {
+    result: { block: true, reason: "User denied bash command." },
+    delegated: false,
+  });
+  const file = readFileSync(join(fixture.root, "permissions.toml"), "utf8");
+  assert.match(file, /printf first/);
+  assert.match(file, /printf second/);
+  assert.doesNotMatch(file, /printf (substitute|unused)/);
+});
+
 test("Rust binds rich-review allow steering to the matching result exactly once", async (t) => {
   const fixture = createExportFixture(t, {
     presentPermissionReview() {
