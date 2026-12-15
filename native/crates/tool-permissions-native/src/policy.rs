@@ -391,6 +391,16 @@ pub(crate) fn decision_for_arguments(
     arguments: Object,
     policy: ArgumentPolicy<'_>,
 ) -> Result<PermissionDecision, ScopedPolicyError> {
+    decision_with_arguments(env, source, input, policy, || Ok(arguments))
+}
+
+fn decision_with_arguments<'env>(
+    env: Env,
+    source: &str,
+    input: &serde_json::Value,
+    policy: ArgumentPolicy<'_>,
+    arguments: impl FnOnce() -> napi::Result<Object<'env>>,
+) -> Result<PermissionDecision, ScopedPolicyError> {
     let key = policy.key();
     let mut permissions = match decode(source) {
         Ok(mut permissions) => {
@@ -421,7 +431,7 @@ pub(crate) fn decision_for_arguments(
         Err(CompatibilityPrecheck::UseEcmaScript) => {}
     }
     let js = JsRegExp::from_env(&env)?;
-    let arguments = LegacyInput::new(&env, arguments)?;
+    let arguments = LegacyInput::new(&env, arguments()?)?;
     Ok(decide_rules(permission, |rule| {
         arguments.matches_rule(rule, &js)
     })?)
@@ -432,55 +442,19 @@ pub(crate) fn decision_for_scoped_write(
     source: &str,
     path: &str,
 ) -> Result<PermissionDecision, ScopedPolicyError> {
-    let mut permissions = match decode(source) {
-        Ok(permissions) => permissions,
-        Err(
-            PolicyDecodeError::Pattern { .. }
-            | PolicyDecodeError::Shape(PolicyShapeError::Table {
-                found: NonTableValue::DateTime,
-                ..
-            }),
-        ) => {
-            return scoped_write_with_compatibility(env, source, path);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let Some(permission) = scoped_rules(&mut permissions, "write") else {
-        return Ok(PermissionDecision::Ask);
-    };
-    permission_decision(permission, &serde_json::json!({ "path": path }))
-        .map_err(ScopedPolicyError::Evaluate)
-}
-
-fn scoped_write_with_compatibility(
-    env: Env,
-    source: &str,
-    path: &str,
-) -> Result<PermissionDecision, ScopedPolicyError> {
-    let js = JsRegExp::from_env(&env)?;
-    let mut permissions = decode_legacy(&js, source)?;
-    let Some(permission) = scoped_rules(&mut permissions, "write") else {
-        return Ok(PermissionDecision::Ask);
-    };
-    // In a rule combining a missing field with a Rust-incompatible path regex,
-    // the legacy Rust precheck may encounter either first. Leave that case to
-    // the legacy boundary instead of adopting an order-dependent authorization.
-    if permission.allow.iter().chain(&permission.deny).any(|rule| {
-        rule.len() > 1
-            && rule
-                .get("path")
-                .is_some_and(|pattern| Regex::new(pattern).is_err())
-    }) {
-        return Err(ScopedPolicyError::AmbiguousRegexOrder);
-    }
-    // The legacy path retries the Rust evaluator after parsing with ECMAScript validation.
-    if let Ok(decision) = permission_decision(permission, &serde_json::json!({"path": path})) {
-        return Ok(decision);
-    }
-    let input = LegacyInput::write_path(&env, path)?;
-    Ok(decide_rules(permission, |rule| {
-        input.matches_rule(rule, &js)
-    })?)
+    // An export uses only the canonical destination for write policy. Build
+    // the JavaScript argument only if the existing regex fallback needs it.
+    decision_with_arguments(
+        env,
+        source,
+        &serde_json::json!({ "path": path }),
+        ArgumentPolicy::Write,
+        || {
+            let mut arguments = Object::new(&env)?;
+            arguments.set("path", path)?;
+            Ok(arguments)
+        },
+    )
 }
 
 fn scoped_rules<'a>(

@@ -33,6 +33,7 @@ import {
   permissionDecision,
 } from "./config.ts";
 import { dryRunEdit, type EditPair } from "./edit-preflight.ts";
+import { resolveScopedPermissionDecision } from "./scope.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
 import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 import { createPromptInteraction } from "./native-prompt-queue.ts";
@@ -920,6 +921,88 @@ test("Rust presents a complete write diff longer than 1000 lines", async (t) => 
   assert.ok(review && typeof review === "object" && "previewText" in review);
   assert.equal(review.previewText, `Path: ${write.path}\n\n${diff}`);
   assert.equal(fixture.readAudit().decision, "deny");
+});
+
+for (const metadata of ["1e9999", "1900-02-29"]) {
+  test(`Legacy TOML metadata ${metadata} keeps the deny behind the explicit native fallback`, async (t) => {
+    const fixture = createExportFixture(t, { yolo: true, trustProject: true });
+    const project = join(fixture.root, "project");
+    mkdirSync(join(project, ".jj"));
+    mkdirSync(join(project, ".pi"));
+    const source = `metadata = ${metadata}\n[permissions.read]\ndeny = [{ path = 'fixture[.]txt$' }]\n`;
+    writeFileSync(join(project, ".pi", "permissions.toml"), source);
+    writeFileSync(
+      join(fixture.root, "permissions.toml"),
+      "[permissions.read]\nallow = [{}]\n",
+    );
+    writeFileSync(join(project, "nested", "fixture.txt"), "fixture\n");
+
+    const legacy = parsePermissionsTypescript(source);
+    assert.equal(
+      permissionDecision(legacy.read, { path: "/fixture.txt" }),
+      "deny",
+    );
+    assert.deepEqual(parsePermissions(source), legacy);
+    const fallback = resolveScopedPermissionDecision({
+      cwd: join(project, "nested"),
+      toolName: "read",
+      input: { path: join(project, "nested", "fixture.txt") },
+      userPermissionsPath: join(fixture.root, "permissions.toml"),
+      configDirName: ".pi",
+      trustResolver: () => ({ path: project, decision: true }),
+    });
+    assert.equal(fallback.decision, "deny");
+    assert.equal(fallback.source, "project");
+    const read = await fixture.readPath("fixture.txt");
+    assert.equal(read.delegated, true);
+    assert.deepEqual(read.result, {
+      block: true,
+      reason: "delegated to TypeScript",
+    });
+  });
+}
+
+test("Native-first TOML policy preserves a deny when legacy metadata validation rejects", () => {
+  const source =
+    "metadata = 9007199254740992\n[permissions.read]\ndeny = [{ path = 'fixture[.]txt$' }]\n";
+  assert.throws(() => parsePermissionsTypescript(source));
+  assert.equal(
+    permissionDecision(parsePermissions(source).read, { path: "/fixture.txt" }),
+    "deny",
+  );
+});
+
+test("Rust settles an export deny before an unreachable mixed-field allow", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\ndeny = [{ path = 'export[.]json$' }]\nallow = [{ path = '(?=export[.]json$)', content = '.+' }]\n",
+  );
+
+  assert.deepEqual(await fixture.exportContext(), {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust keeps export policy delegation when a reached rule is genuinely order dependent", async (t) => {
+  const fixture = createExportFixture(t, { yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\ndeny = [{ path = '(?=export[.]json$)', content = '.+' }]\n",
+  );
+
+  const result = await fixture.exportContext();
+  assert.equal(result.delegated, true);
+  assert.deepEqual(result.result, {
+    block: true,
+    reason: "delegated to TypeScript",
+  });
 });
 
 test("Rust blocks a subagent context export denied by the write policy even in YOLO mode", async (t) => {

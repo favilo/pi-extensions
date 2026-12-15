@@ -11,12 +11,6 @@ pub(super) struct LegacyInput<'env> {
 }
 
 impl<'env> LegacyInput<'env> {
-    pub(super) fn write_path(env: &'env Env, path: &str) -> Result<Self> {
-        let mut arguments = Object::new(env)?;
-        arguments.set("path", path)?;
-        Self::new(env, arguments)
-    }
-
     pub(super) fn new(env: &'env Env, arguments: Object<'env>) -> Result<Self> {
         let json: Object = env.get_global()?.get_named_property("JSON")?;
         Ok(Self {
