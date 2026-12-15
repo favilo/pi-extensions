@@ -1,8 +1,8 @@
 //! Adapts registered permission reviews to Pi's RPC confirmation dialog.
 
 use super::{
-    BashReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget, WarningOutcome,
-    review_id,
+    BashReview, CustomReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget,
+    WarningOutcome, review_id,
 };
 use crate::audit::storage::append_permission_record;
 use crate::contract::PromptQueueDecision;
@@ -62,6 +62,24 @@ impl RpcReview {
             target: ReviewTarget::Tool {
                 cwd: review.cwd,
                 subject: ReviewedTarget::Command(review.command),
+            },
+        })
+    }
+
+    pub(super) fn prepare_custom(context: &Object, review: CustomReview) -> Option<Self> {
+        Some(Self {
+            confirmation: QueuedConfirmation {
+                session_id: ScopedPi::session_id(context).ok()?,
+                tool_call_id: ToolCallId::parse(&review.tool_call_id).ok()?,
+                title: review.title,
+                body: review.body,
+            },
+            target: ReviewTarget::Tool {
+                cwd: review.cwd,
+                subject: ReviewedTarget::Custom {
+                    name: review.custom_tool,
+                    allow_rule_save: false,
+                },
             },
         })
     }

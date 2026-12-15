@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use path::write::Mutation;
 use pi_api::{
     Bridge, EditDryRun, EditEngine, NodeHost, OnCallback, ProjectConfig, ScopedPi, TextDiff,
+    ToolCatalog,
 };
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -53,6 +54,7 @@ impl<'env> RegistrationBridge<'env> {
             tui: TuiPresenter::from_bridge(source)?,
             diff: TextDiff::from_bridge(&source)?,
             edit: EditEngine::from_bridge(&source)?,
+            catalog: self.bridge.pi().tool_catalog(),
             fallback: callback,
         });
         let handler = self.bridge.env().create_function_from_closure(
@@ -88,7 +90,8 @@ impl<'env> RegistrationBridge<'env> {
                     route @ (AuthorizationRoute::ResultExport
                     | AuthorizationRoute::ReadPath(_)
                     | AuthorizationRoute::WritePath
-                    | AuthorizationRoute::Bash) => {
+                    | AuthorizationRoute::Bash
+                    | AuthorizationRoute::Custom) => {
                         if let Some(decision) = authorization.resolve_tool(
                             *ctx.env,
                             &event,
@@ -109,7 +112,7 @@ impl<'env> RegistrationBridge<'env> {
                             return Ok(decision);
                         }
                     }
-                    AuthorizationRoute::TransitionalAuthorization => {}
+                    AuthorizationRoute::SubagentAuthorization => {}
                 }
                 authorization.delegate(*ctx.env, event, ctx.get(1)?, is_active.clone())
             },
@@ -218,6 +221,7 @@ struct ToolAuthorization {
     tui: Option<TuiPresenter>,
     diff: Option<TextDiff>,
     edit: Option<EditEngine>,
+    catalog: ToolCatalog,
     fallback: FunctionRef<AuthorizationArgs, Unknown<'static>>,
 }
 
@@ -375,6 +379,18 @@ impl ToolAuthorization {
                     tui_available,
                 )?,
                 "Could not present bash permission review.",
+            ),
+            AuthorizationRoute::Custom => (
+                crate::tool_call::custom::authorize(
+                    env,
+                    &self.node,
+                    project,
+                    &self.catalog,
+                    event,
+                    &context,
+                    tui_available,
+                )?,
+                "Could not present tool permission review.",
             ),
             AuthorizationRoute::WritePath => (
                 path::write::authorize(

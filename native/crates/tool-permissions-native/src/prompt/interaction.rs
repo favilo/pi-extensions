@@ -449,7 +449,7 @@ impl PromptInteraction {
         if !self.is_steering() {
             let mut approval = String::from("Ctrl+Y allow once");
             if can_save {
-                approval.push_str(" • Ctrl+A allow+save project • Ctrl+Shift+A allow+save user • Ctrl+E edit pattern");
+                approval.push_str(" • Ctrl+A allow+save project • Ctrl+Shift+A allow+save user • Ctrl+E edit repo rule • Ctrl+Shift+E edit user rule");
                 if !self.state.subcommands.lock().selected.is_empty() {
                     approval.push_str(" • Ctrl+S subcommands");
                 }

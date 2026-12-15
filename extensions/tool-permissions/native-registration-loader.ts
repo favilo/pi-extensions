@@ -60,8 +60,21 @@ type NativeBashReview = {
   subcommands: string[];
 };
 
+type NativeCustomReview = {
+  toolCallId: string;
+  cwd: string;
+  customTool: string;
+  title: string;
+  body: string;
+  inputJson?: string;
+  ruleDraft?: Record<string, string>;
+};
+
 export type NativePermissionReview =
-  NativeDestinationReview | NativePolicyWarning | NativeBashReview;
+  | { kind: "destination"; review: NativeDestinationReview }
+  | { kind: "policy_warning"; review: NativePolicyWarning }
+  | { kind: "bash"; review: NativeBashReview }
+  | { kind: "custom"; review: NativeCustomReview };
 
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;

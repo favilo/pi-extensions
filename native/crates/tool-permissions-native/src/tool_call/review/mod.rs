@@ -76,16 +76,42 @@ impl BashReview {
     }
 }
 
+#[napi(object)]
+pub(crate) struct CustomReview {
+    pub tool_call_id: String,
+    pub cwd: String,
+    pub custom_tool: String,
+    pub title: String,
+    pub body: String,
+    pub input_json: Option<String>,
+    pub rule_draft: Option<std::collections::HashMap<String, String>>,
+}
+
+impl CustomReview {
+    pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
+        Ok(
+            match ReviewPresentation::for_context(context, tui_available)? {
+                ReviewPresentation::Confirmation => RpcReview::prepare_custom(context, self)
+                    .map_or(ToolDecision::Delegate, ToolDecision::Rpc),
+                ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Custom(self)),
+                ReviewPresentation::Delegate => ToolDecision::Delegate,
+            },
+        )
+    }
+}
+
 enum ReviewedTarget {
     Path { path: String, tool: ReviewTool },
     Command(String),
+    Custom { name: String, allow_rule_save: bool },
 }
 
 impl ReviewedTarget {
-    fn tool(&self) -> &'static str {
+    fn tool(&self) -> &str {
         match self {
             Self::Path { tool, .. } => tool.name(),
             Self::Command(_) => "bash",
+            Self::Custom { name, .. } => name,
         }
     }
 
@@ -93,7 +119,18 @@ impl ReviewedTarget {
         match self {
             Self::Path { tool, .. } => tool.denial(),
             Self::Command(_) => "User denied bash command.".into(),
+            Self::Custom { name, .. } => format!("User denied {name}."),
         }
+    }
+
+    fn allows_rule_save(&self) -> bool {
+        !matches!(
+            self,
+            Self::Custom {
+                allow_rule_save: false,
+                ..
+            }
+        )
     }
 
     fn audit_record(&self, cwd: &str, decision: &str) -> serde_json::Value {
@@ -101,6 +138,7 @@ impl ReviewedTarget {
         let (field, value) = match self {
             Self::Path { path, .. } => ("path", path),
             Self::Command(command) => ("command", command),
+            Self::Custom { .. } => return line,
         };
         line[field] = value.as_str().into();
         line

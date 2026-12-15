@@ -224,6 +224,7 @@ type AllowPatternOption = {
   suggestedRule: PermissionRule;
   subject: string;
   subcommands?: string[];
+  editOnly?: boolean;
 };
 
 export type PermissionResult =
@@ -743,11 +744,18 @@ async function launchExternalEditor(
 async function editPatternInExternalEditor(
   tui: TuiController,
   option: AllowPatternOption,
+  scope: "project" | "user",
 ): Promise<PermissionRule | undefined> {
   const buffer = [
     "# Edit the JSON rule below, save, and exit.",
     "# Fields use dot paths; values are JavaScript RegExp pattern strings.",
-    "# An empty object allows every invocation of the tool.",
+    ...(option.editOnly
+      ? [
+          "# Replace each (?!) placeholder with a regex or delete that field.",
+          "# Keep at least one field; an empty allow rule is not saved here.",
+        ]
+      : ["# An empty object allows every invocation of the tool."]),
+    `# Scope: ${scope === "project" ? "repo" : "user"}`,
     `# Tool: ${option.toolName}`,
     `# Subject: ${option.subject}`,
     "",
@@ -813,6 +821,17 @@ async function presentScrollablePermission(
     editedRule?: PermissionRule,
   ): boolean => {
     if (!allowPattern || signal.aborted) return false;
+    if (allowPattern.editOnly) {
+      if (intent !== "edited" || !editedRule) return false;
+      const patterns = Object.values(editedRule);
+      if (patterns.length === 0 || patterns.includes("(?!)")) {
+        ctx.ui.notify?.(
+          "Provide at least one regex and remove unused placeholders.",
+          "warning",
+        );
+        return false;
+      }
+    }
     const { outcome, destination } = interaction.persistRule(
       intent,
       {
@@ -932,7 +951,8 @@ async function presentScrollablePermission(
           {
             title,
             stickyHeader,
-            canSave: Boolean(allowPattern),
+            canSave: Boolean(allowPattern && !allowPattern.editOnly),
+            editOnly: allowPattern?.editOnly,
             publishedPreview: publishedPreview || restoreToolCard !== undefined,
             subcommands: subcommandsToSave,
           },
@@ -1007,15 +1027,15 @@ async function presentScrollablePermission(
           }
         };
 
-        const editRule = (): void => {
+        const editRule = (scope: "project" | "user"): void => {
           if (!allowPattern) {
             interaction.endRuleEdit();
             return;
           }
-          void editPatternInExternalEditor(tui, allowPattern)
+          void editPatternInExternalEditor(tui, allowPattern, scope)
             .then((rule) => {
               if (rule && interaction.isOpen() && !signal.aborted) {
-                saveReviewedRule("edited", "user", rule);
+                saveReviewedRule("edited", scope, rule);
               }
             })
             .catch((error: unknown) => {
@@ -1061,8 +1081,9 @@ async function presentScrollablePermission(
             case "save_subcommands_project":
               saveSubcommands("project");
               return;
-            case "edit_rule":
-              editRule();
+            case "edit_user_rule":
+            case "edit_project_rule":
+              editRule(action === "edit_user_rule" ? "user" : "project");
               return;
             case "steer_allow":
             case "steer_deny":
@@ -1111,6 +1132,8 @@ async function presentScrollablePermission(
             if (expandKey && restoreToolCard && ctx.ui.getToolsExpanded) {
               ctx.ui.setToolsExpanded?.(!ctx.ui.getToolsExpanded());
             }
+            const shiftedSave = matchesKey(data, "ctrl+shift+a");
+            const shiftedEdit = matchesKey(data, "ctrl+shift+e");
             return {
               expand: expandKey && publishedPreview,
               tab: matchesKey(data, "tab"),
@@ -1118,10 +1141,18 @@ async function presentScrollablePermission(
               approve: matchesKey(data, "ctrl+y"),
               deny: matchesKey(data, "ctrl+d"),
               saveUser: Boolean(
-                allowPattern && matchesKey(data, "ctrl+shift+a"),
+                allowPattern && !allowPattern.editOnly && shiftedSave,
               ),
-              saveProject: Boolean(allowPattern && matchesKey(data, "ctrl+a")),
-              editRule: Boolean(allowPattern && matchesKey(data, "ctrl+e")),
+              saveProject: Boolean(
+                allowPattern &&
+                !allowPattern.editOnly &&
+                !shiftedSave &&
+                matchesKey(data, "ctrl+a"),
+              ),
+              editUserRule: Boolean(allowPattern && shiftedEdit),
+              editProjectRule: Boolean(
+                allowPattern && !shiftedEdit && matchesKey(data, "ctrl+e"),
+              ),
               subcommands: data === "s" || matchesKey(data, "ctrl+s"),
             };
           },
@@ -2302,11 +2333,15 @@ async function handleSubagentPermission(
     return deniedResult("User denied subagent delegation.", result);
 }
 
-function isKnownMcpTool(toolName: string, pi: ExtensionAPI): boolean {
-  return (
-    toolName.startsWith("mcp__") &&
-    pi.getAllTools().some((tool) => tool.name === toolName)
+function customRuleDraft(input: unknown): PermissionRule | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input))
+    return undefined;
+  const fields = Object.keys(input).filter(
+    (field) => field && !field.includes(".") && field !== "__proto__",
   );
+  return fields.length
+    ? Object.fromEntries(fields.map((field) => [field, "(?!)"]))
+    : undefined;
 }
 
 async function handleUnknownToolPermission(
@@ -2316,7 +2351,7 @@ async function handleUnknownToolPermission(
   pi: ExtensionAPI,
 ): Promise<ToolCallEventResult> {
   const knownTool = pi.getAllTools().some((tool) => tool.name === toolName);
-  const knownMcpTool = isKnownMcpTool(toolName, pi);
+  const knownMcpTool = knownTool && toolName.startsWith("mcp__");
   if (knownTool) {
     const decision = configuredDecision(toolName, input, ctx.cwd);
     const configurationResult = await handleConfigurationDiagnostic(
@@ -2339,6 +2374,7 @@ async function handleUnknownToolPermission(
     return { block: true, reason };
   }
 
+  const draft = knownTool ? customRuleDraft(input) : undefined;
   const result = await askScrollablePermission(
     pi,
     ctx,
@@ -2360,8 +2396,13 @@ async function handleUnknownToolPermission(
       "Arguments:",
       compact(input, 8000),
     ].join("\n"),
-    knownMcpTool
-      ? { toolName, suggestedRule: {}, subject: "all calls to this MCP tool" }
+    draft
+      ? {
+          toolName,
+          suggestedRule: draft,
+          subject: "filter calls to this tool",
+          editOnly: true,
+        }
       : undefined,
   );
 
@@ -2462,16 +2503,17 @@ async function handleRegisteredToolCall(
 
 function presentRegisteredPermissionReview(
   pi: ExtensionAPI,
-  review: NativePermissionReview,
+  request: NativePermissionReview,
   context: PermissionContext,
   steering: RegistrationSteering,
 ): Promise<PermissionResult> {
   const ctx = registeredPermissionContext(
-    { ...context, cwd: review.cwd },
-    review.toolCallId,
+    { ...context, cwd: request.review.cwd },
+    request.review.toolCallId,
     steering,
   );
-  if ("diagnostic" in review) {
+  if (request.kind === "policy_warning") {
+    const { review } = request;
     return askScrollablePermission(
       pi,
       ctx,
@@ -2486,7 +2528,35 @@ function presentRegisteredPermissionReview(
       review.body,
     );
   }
-  if ("command" in review) {
+  if (request.kind === "custom") {
+    const { review } = request;
+    return askScrollablePermission(
+      pi,
+      ctx,
+      {
+        actor: { kind: "main" },
+        toolName: review.customTool,
+        input:
+          review.inputJson === undefined
+            ? undefined
+            : JSON.parse(review.inputJson),
+        cwd: review.cwd,
+        toolCallId: review.toolCallId,
+      },
+      review.title,
+      review.body,
+      review.ruleDraft === undefined
+        ? undefined
+        : {
+            toolName: review.customTool,
+            suggestedRule: review.ruleDraft,
+            subject: "filter calls to this tool",
+            editOnly: true,
+          },
+    );
+  }
+  if (request.kind === "bash") {
+    const { review } = request;
     return askScrollablePermission(
       pi,
       ctx,
@@ -2509,6 +2579,7 @@ function presentRegisteredPermissionReview(
       review.command,
     );
   }
+  const { review } = request;
   const toolName = review.toolName ?? "write";
   return askScrollablePermission(
     pi,

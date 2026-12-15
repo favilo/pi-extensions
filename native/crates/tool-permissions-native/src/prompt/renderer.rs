@@ -9,6 +9,7 @@ pub struct PromptRenderModel {
     pub title: String,
     pub sticky_header: Option<String>,
     pub can_save: bool,
+    pub edit_only: Option<bool>,
     pub published_preview: bool,
     pub subcommands: Vec<String>,
 }
@@ -141,7 +142,12 @@ fn render_review(
     } else {
         (SteeringEditorMode::Plain, false)
     };
-    let hints = interaction.render_hints(mode, model.can_save, has_message);
+    let mut hints = interaction.render_hints(mode, model.can_save, has_message);
+    if model.edit_only == Some(true) && !interaction.is_steering() {
+        hints
+            .approval
+            .push_str(" • Ctrl+E edit repo rule • Ctrl+Shift+E edit user rule");
+    }
     if let Some(hint) = hints.steering {
         lines.extend(painter.editor.borrow_back(&env)?.call(content_width)?);
         lines.extend(style(PromptStyle::Dim, hint)?);

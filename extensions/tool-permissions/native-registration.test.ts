@@ -83,6 +83,27 @@ function registerBundledNative(
   bridge: unknown,
   nodeHost: unknown = NATIVE_NODE_HOST,
 ) {
+  if (
+    bridge &&
+    typeof bridge === "object" &&
+    "presentPermissionReview" in bridge
+  ) {
+    const { presentPermissionReview } = bridge;
+    if (typeof presentPermissionReview === "function") {
+      Object.assign(bridge, {
+        presentPermissionReview(
+          request: { kind: string; review: unknown },
+          context: unknown,
+        ) {
+          assert.match(
+            request.kind,
+            /^(destination|policy_warning|bash|custom)$/,
+          );
+          return presentPermissionReview.call(this, request.review, context);
+        },
+      });
+    }
+  }
   return native.registerToolPermissionsCallbacks(request, pi, bridge, nodeHost);
 }
 
@@ -210,6 +231,7 @@ function createExportFixture(
   options: {
     trustProject?: boolean;
     yolo?: boolean;
+    registeredTools?: string[];
     fileSystem?: Partial<typeof nodeHost.fileSystem>;
     diffPreview?: {
       generate(before: string, after: string, contextLines: number): string;
@@ -243,6 +265,9 @@ function createExportFixture(
       },
       registerCommand() {},
       registerEntryRenderer() {},
+      getAllTools: options.registeredTools
+        ? () => options.registeredTools?.map((name) => ({ name })) ?? []
+        : undefined,
     },
     {
       authorizeToolCall() {
@@ -311,6 +336,13 @@ function createExportFixture(
       );
       return { result, delegated, path: input.path };
     },
+    async callTool(toolName: string, input: unknown, context = {}) {
+      const result = await toolCall(
+        { toolName, toolCallId: toolName, input },
+        { cwd, hasUI: false, ...context },
+      );
+      return { result, delegated };
+    },
     async bash(command: string, context = {}) {
       const result = await toolCall(
         { toolName: "bash", toolCallId: "bash", input: { command } },
@@ -344,6 +376,86 @@ function createExportFixture(
         .map((line) => JSON.parse(line)),
   };
 }
+
+test("Rust reviews custom tools and drafts rules only for registered names", async (t) => {
+  const requests: unknown[] = [];
+  const known = "mcp__fixture__lookup";
+  const unknown = "mcp__fixture__missing";
+  const fixture = createExportFixture(t, {
+    registeredTools: [known],
+    presentPermissionReview(request) {
+      requests.push(request);
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  for (const name of [known, unknown]) {
+    assert.deepEqual(
+      await fixture.callTool(
+        name,
+        { query: "fixture" },
+        { hasUI: true, mode: "tui" },
+      ),
+      {
+        result: { block: true, reason: `User denied ${name}.` },
+        delegated: false,
+      },
+    );
+  }
+  const [knownReview, unknownReview] = requests;
+  assert.deepEqual(knownReview, {
+    toolCallId: known,
+    cwd: join(fixture.root, "project", "nested"),
+    customTool: known,
+    title: `Allow ${known}?`,
+    body: `pi wants to call a known MCP tool without a matching permission rule.\n\nTool: ${known}\n\nArguments:\n{\n  "query": "fixture"\n}`,
+    inputJson: '{"query":"fixture"}',
+    ruleDraft: { query: "(?!)" },
+  });
+  assert.ok(
+    unknownReview &&
+      typeof unknownReview === "object" &&
+      !("ruleDraft" in unknownReview),
+  );
+  assert.equal(fixture.readAuditRecords().at(-1)?.tool, unknown);
+  assert.equal(fixture.readAuditRecords().at(-1)?.decision, "deny");
+});
+
+test("Rust applies custom-tool policy only to tools registered with Pi", async (t) => {
+  const registeredTools = ["mcp__fixture__lookup"];
+  const fixture = createExportFixture(t, { registeredTools, yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.mcp__fixture__lookup]\nallow = [{}]\n[permissions.mcp__fixture__missing]\nallow = [{}]\n",
+  );
+
+  assert.deepEqual(await fixture.callTool("mcp__fixture__lookup", {}), {
+    result: undefined,
+    delegated: false,
+  });
+  const tool = "mcp__fixture__missing";
+  assert.deepEqual(await fixture.callTool(tool, {}), {
+    result: {
+      block: true,
+      reason: `Blocked ${tool}: tool use requires explicit interactive permission or an allow rule.`,
+    },
+    delegated: false,
+  });
+  assert.equal(fixture.readAuditRecords().at(-1)?.decision, "deny_no_ui");
+
+  registeredTools.splice(0, 1, tool);
+  assert.deepEqual(await fixture.callTool(tool, {}), {
+    result: undefined,
+    delegated: false,
+  });
+  assert.deepEqual(await fixture.callTool("mcp__fixture__lookup", {}), {
+    result: {
+      block: true,
+      reason:
+        "Blocked mcp__fixture__lookup: tool use requires explicit interactive permission or an allow rule.",
+    },
+    delegated: false,
+  });
+});
 
 test("Rust blocks an invalid Bash policy before YOLO and audits the attempted command", async (t) => {
   const fixture = createExportFixture(t, { yolo: true });

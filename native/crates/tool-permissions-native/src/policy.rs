@@ -366,18 +366,20 @@ impl ScopedPolicyError {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ArgumentPolicy {
+pub(crate) enum ArgumentPolicy<'a> {
     Read,
     Write,
     Bash,
+    RegisteredTool(&'a str),
 }
 
-impl ArgumentPolicy {
-    fn key(self) -> &'static str {
+impl<'a> ArgumentPolicy<'a> {
+    fn key(self) -> &'a str {
         match self {
             Self::Read => "read",
             Self::Write => "write",
             Self::Bash => "bash",
+            Self::RegisteredTool(name) => name,
         }
     }
 }
@@ -387,7 +389,7 @@ pub(crate) fn decision_for_arguments(
     source: &str,
     input: &serde_json::Value,
     arguments: Object,
-    policy: ArgumentPolicy,
+    policy: ArgumentPolicy<'_>,
 ) -> Result<PermissionDecision, ScopedPolicyError> {
     let key = policy.key();
     let mut permissions = match decode(source) {

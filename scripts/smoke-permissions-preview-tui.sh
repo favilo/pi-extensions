@@ -11,11 +11,32 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$scratch/project" "$scratch/agent"
+node --input-type=module - "$scratch/agent" "$scratch/project" <<'TRUST'
+import { realpathSync } from 'node:fs';
+import { ProjectTrustStore } from '@earendil-works/pi-coding-agent';
+const [, , agentDir, project] = process.argv;
+new ProjectTrustStore(agentDir).set(realpathSync(project), true);
+TRUST
 printf 'before write\n' > "$scratch/project/review-write.txt"
 printf 'before edit\n' > "$scratch/project/review-edit.txt"
+editor="$scratch/edit-custom-rule"
+tee "$editor" >/dev/null <<'EDITOR'
+#!/usr/bin/env bash
+set -euo pipefail
+jq -Rse 'split("\n") | map(select(startswith("{")) | fromjson) == [{query:"(?!)"}]' "$1" >/dev/null
+if [[ -e $HOME/project/.pi/permissions.toml ]]; then
+  jq -Rse 'split("\n") | index("# Scope: user") != null' "$1" >/dev/null
+  printf '%s\n' '{"query":"^fixture-user$"}' > "$1"
+else
+  jq -Rse 'split("\n") | index("# Scope: repo") != null' "$1" >/dev/null
+  printf '%s\n' '{"query":"^fixture-safe$"}' > "$1"
+fi
+EDITOR
+chmod +x "$editor"
 
 tui_start --rows 68 --cwd "$scratch/project" \
   --env "HOME=$scratch" --env "PI_CODING_AGENT_DIR=$scratch/agent" \
+  --env "VISUAL=$editor" \
   --env PI_OFFLINE=1 --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
   --env PI_TOOL_PERMISSIONS_NATIVE_DISABLE=0 \
   node -- --experimental-import-meta-resolve "$root/node_modules/.bin/pi" \
@@ -72,6 +93,120 @@ review_then_deny \
   'fixture-tool bash {"command":"printf BASH_HEAD\nprintf BASH_TAIL"}' \
   'Allow bash command?' BASH_HEAD BASH_TAIL
 
+submit 'fixture-tool permission_smoke_custom {"query":"fixture-safe"}'
+wait_for 'Allow permission_smoke_custom?'
+custom_screen=$(active_screen)
+if [[ $custom_screen == *'allow+save'* ]]; then
+  printf 'Custom rules must require editing:\n%s\n' "$custom_screen" >&2
+  exit 1
+fi
+press Ctrl+E
+wait_for 'CUSTOM_SMOKE_EXECUTED'
+wait_for --stable
+if [[ ! -s $scratch/project/.pi/permissions.toml || -e $scratch/agent/permissions.toml ]]; then
+  printf '%s\n' 'Ctrl+E must save only to repo policy.' >&2
+  exit 1
+fi
+cp "$scratch/project/.pi/permissions.toml" "$scratch/repo-policy-before-user-edit"
+
+submit 'fixture-tool permission_smoke_custom {"query":"fixture-user"}'
+wait_for 'Allow permission_smoke_custom?'
+active_screen
+# The named-key parser rejects Ctrl+Shift+E. Send the CSI-u sequence for
+# lowercase e (101), with Ctrl+Shift modifiers (6), through the same PTY.
+type_text $'\e[101;6u'
+wait_for --gone 'Allow permission_smoke_custom?'
+wait_for --stable
+if [[ ! -s $scratch/agent/permissions.toml ]]; then
+  printf '%s\n' 'Ctrl+Shift+E must save to user policy.' >&2
+  exit 1
+fi
+cmp "$scratch/repo-policy-before-user-edit" "$scratch/project/.pi/permissions.toml"
+
+submit 'fixture-tool permission_smoke_custom {"query":"fixture-safe"}'
+wait_for --stable
+jq -es '[.[] | select(.tool == "permission_smoke_custom" and .decision == "allow_pattern")] | length == 3' \
+  "$scratch"/.pi/tool-permissions/audit-????-??-??.log >/dev/null
+
+submit 'fixture-tool permission_smoke_custom {"query":"fixture-other"}'
+wait_for 'Ctrl+E edit repo rule'
+wait_for 'Ctrl+Shift+E edit user rule'
+active_screen
+press Ctrl+D
+wait_for 'User denied permission_smoke_custom.'
+wait_for --stable
+printf '%s\n' 'Ctrl+E and Ctrl+Shift+E edit separate repo and user rules.'
+
+repo_policy="$scratch/project/.pi/permissions.toml"
+user_policy="$scratch/agent/permissions.toml"
+
+# Plain Ctrl+A is the control case: only the repo policy should change.
+cp "$repo_policy" "$scratch/repo-before-save"
+cp "$user_policy" "$scratch/user-before-save"
+submit 'fixture-tool bash {"command":"printf QUICK_SAVE_REPO"}'
+wait_for 'Allow bash command?'
+active_screen
+press Ctrl+A
+wait_for --gone 'Allow bash command?'
+wait_for --stable
+cmp "$scratch/user-before-save" "$user_policy"
+if cmp -s "$scratch/repo-before-save" "$repo_policy"; then
+  printf '%s\n' 'Ctrl+A did not update repo policy.' >&2
+  exit 1
+fi
+
+assert_user_save() {
+  cmp "$scratch/repo-before-save" "$repo_policy"
+  if cmp -s "$scratch/user-before-save" "$user_policy"; then
+    printf '%s\n' 'Ctrl+Shift+A did not update user policy.' >&2
+    return 1
+  fi
+}
+
+cp "$repo_policy" "$scratch/repo-before-save"
+cp "$user_policy" "$scratch/user-before-save"
+submit 'fixture-tool bash {"command":"printf QUICK_SAVE_USER"}'
+wait_for 'Allow bash command?'
+active_screen
+# CSI-u lowercase a (97) with Ctrl+Shift (6), as for the edit chord above.
+type_text $'\e[97;6u'
+wait_for --gone 'Allow bash command?'
+wait_for --stable
+assert_user_save
+
+cp "$user_policy" "$scratch/user-before-save"
+submit 'fixture-tool bash {"command":"printf STEER_SAVE_USER"}'
+wait_for 'Allow bash command?'
+press Tab
+type_text 'scope test steering'
+wait_for 'user-save+steer'
+active_screen
+type_text $'\e[97;6u'
+wait_for --gone 'Allow bash command?'
+wait_for --stable
+assert_user_save
+
+cp "$user_policy" "$scratch/user-before-save"
+submit 'fixture-tool bash {"command":"printf SUBCOMMAND_SAVE_FIRST\nprintf SUBCOMMAND_SAVE_LAST"}'
+wait_for 'Allow bash command?'
+press Ctrl+S
+wait_for 'Subcommand Rule Saving Mode:'
+active_screen
+type_text $'\e[97;6u'
+wait_for 'Saved user permission rules for 2 subcommand(s).'
+wait_for 'Allow bash command?'
+assert_user_save
+active_screen
+press Ctrl+D
+wait_for --gone 'Allow bash command?'
+wait_for --stable
+
+jq -es '
+  [.[] | select(.decision == "allow_pattern" and (.command // "" | test("^(printf QUICK_SAVE_|printf STEER_SAVE_USER$)"))) | [.scope, .steering]]
+  == [["project", null], ["user", null], ["user", "scope test steering"]]
+' "$scratch"/.pi/tool-permissions/audit-????-??-??.log >/dev/null
+printf '%s\n' 'Ctrl+A saves repo policy; Ctrl+Shift+A saves user policy in all three prompt modes.'
+
 submit 'fixture-tool bash {"background":true,"command":"printf BG_HEAD >/dev/null\nprintf BG_MIDDLE >/dev/null\nprintf BG_TAIL > background-proof.txt"}'
 wait_for 'Allow bash command?'
 wait_for 'Ctrl+Y allow once'
@@ -89,3 +224,4 @@ wait_for --gone 'Allow bash command?'
 wait_for --stable
 test -s "$scratch/project/background-proof.txt"
 printf '%s\n' 'Active write, edit, foreground Bash, and background Bash show one complete preview.'
+

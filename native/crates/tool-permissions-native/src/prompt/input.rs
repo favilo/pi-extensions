@@ -16,7 +16,8 @@ enum Key {
     Deny,
     SaveUser,
     SaveProject,
-    EditRule,
+    EditUserRule,
+    EditProjectRule,
     Subcommands,
 }
 
@@ -31,7 +32,8 @@ impl PromptKeys {
             (Key::Deny, "deny"),
             (Key::SaveUser, "saveUser"),
             (Key::SaveProject, "saveProject"),
-            (Key::EditRule, "editRule"),
+            (Key::EditUserRule, "editUserRule"),
+            (Key::EditProjectRule, "editProjectRule"),
             (Key::Subcommands, "subcommands"),
         ] {
             if value.get_named_property::<bool>(property)? {
@@ -60,7 +62,8 @@ pub enum PromptInputAction {
     SaveProject,
     SaveSubcommandsUser,
     SaveSubcommandsProject,
-    EditRule,
+    EditUserRule,
+    EditProjectRule,
 }
 
 type Dispatch = FnArgs<(PromptInputAction, String, bool)>;
@@ -178,8 +181,14 @@ fn route(
         Action::SaveUser
     } else if keys.pressed(Key::SaveProject) {
         Action::SaveProject
-    } else if keys.pressed(Key::EditRule) {
-        return interaction.begin_rule_edit().then_some(Action::EditRule);
+    } else if keys.pressed(Key::EditUserRule) {
+        return interaction
+            .begin_rule_edit()
+            .then_some(Action::EditUserRule);
+    } else if keys.pressed(Key::EditProjectRule) {
+        return interaction
+            .begin_rule_edit()
+            .then_some(Action::EditProjectRule);
     } else if keys.pressed(Key::Deny) {
         Action::Deny
     } else {

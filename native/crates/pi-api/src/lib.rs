@@ -37,12 +37,38 @@ type PiFunction = FunctionRef<FnArgs<(String, Unknown<'static>)>, ()>;
 type ExecArgs = FnArgs<(String, Vec<String>)>;
 type PiExec = FunctionRef<ExecArgs, Unknown<'static>>;
 
+#[napi_derive::napi(object)]
+struct RegisteredTool {
+    pub name: String,
+}
+
+#[derive(Clone, Default)]
+pub struct ToolCatalog(Option<std::rc::Rc<FunctionRef<(), Vec<RegisteredTool>>>>);
+
+impl ToolCatalog {
+    /// # Errors
+    /// Pi's tool catalog cannot be retrieved.
+    pub fn contains(&self, env: &Env, name: &str) -> Result<Option<bool>> {
+        self.0
+            .as_ref()
+            .map(|method| {
+                Ok(method
+                    .borrow_back(env)?
+                    .call(())?
+                    .iter()
+                    .any(|tool| tool.name == name))
+            })
+            .transpose()
+    }
+}
+
 /// Bound Pi methods, invoked only with a live environment on its JS thread.
 pub struct Pi {
     on: PiFunction,
     register_command: PiFunction,
     register_entry_renderer: PiFunction,
     exec: Option<PiExec>,
+    catalog: ToolCatalog,
 }
 
 impl TypeName for Pi {
@@ -71,6 +97,17 @@ impl FromNapiValue for Pi {
             on: bound("on")?,
             register_command: bound("registerCommand")?,
             register_entry_renderer: bound("registerEntryRenderer")?,
+            catalog: ToolCatalog(
+                object
+                    .get::<Function<(), Vec<RegisteredTool>>>("getAllTools")?
+                    .map(|method| {
+                        method
+                            .bind(object)
+                            .and_then(|bound| bound.create_ref())
+                            .map(std::rc::Rc::new)
+                    })
+                    .transpose()?,
+            ),
             exec: object
                 .get_named_property::<Function<ExecArgs, Unknown<'static>>>("exec")
                 .ok()
@@ -81,6 +118,11 @@ impl FromNapiValue for Pi {
 }
 
 impl Pi {
+    #[must_use]
+    pub fn tool_catalog(&self) -> ToolCatalog {
+        self.catalog.clone()
+    }
+
     /// # Errors
     /// Pi does not expose `exec`, or the call cannot start execution.
     pub fn exec(&self, env: &Env, command: String, args: Vec<String>) -> Result<Unknown<'static>> {

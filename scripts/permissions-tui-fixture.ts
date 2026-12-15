@@ -50,6 +50,15 @@ function requestedFixtureTool(text: string) {
 function registerPermissionSmokeTools(pi: ExtensionAPI) {
   toolPermissions(pi);
   pi.registerTool({
+    name: "permission_smoke_custom",
+    label: "Permission smoke custom tool",
+    description: "Return a fixed result for the custom permission rule smoke test.",
+    parameters: Type.Object({ query: Type.String() }),
+    async execute() {
+      return { content: [{ type: "text", text: "CUSTOM_SMOKE_EXECUTED" }], details: {} };
+    },
+  });
+  pi.registerTool({
     name: "subagent_result",
     label: "subagent_result",
     description: "Write the fixed context smoke fixture after authorization.",

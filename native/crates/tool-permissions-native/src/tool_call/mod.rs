@@ -1,5 +1,6 @@
 mod authorization;
 pub(crate) mod bash;
+pub(crate) mod custom;
 pub(crate) mod export;
 pub(crate) mod path;
 pub(crate) mod review;

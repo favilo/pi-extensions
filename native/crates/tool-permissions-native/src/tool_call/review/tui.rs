@@ -1,17 +1,27 @@
 //! Adapts Rust-owned reviews to the shared Pi TUI presenter during migration.
 
 use super::{
-    BashReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget, ToolCallId,
-    WarningOutcome,
+    BashReview, CustomReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget,
+    ToolCallId, WarningOutcome,
 };
 use crate::rule_save::destination::PolicyScope;
-use napi::bindgen_prelude::{Either3, FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
+use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
 use napi::{Env, JsValue, Result};
 use napi_derive::napi;
 use pi_api::NodeHost;
 use std::rc::Rc;
 
-type ReviewRequest = Either3<DestinationReview, PolicyWarningReview, BashReview>;
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "snake_case",
+    object_from_js = false
+)]
+pub enum ReviewRequest {
+    Destination { review: DestinationReview },
+    PolicyWarning { review: PolicyWarningReview },
+    Bash { review: BashReview },
+    Custom { review: CustomReview },
+}
 type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>)>;
 type ReviewPromise = PromiseRaw<'static, TuiOutcome>;
 
@@ -20,6 +30,7 @@ pub(crate) struct TuiPresenter(FunctionRef<ReviewArguments, ReviewPromise>);
 pub(crate) enum TuiReview {
     Destination(DestinationReview),
     Bash(BashReview),
+    Custom(CustomReview),
     Policy {
         id: ToolCallId,
         warning: PolicyWarning,
@@ -56,14 +67,24 @@ impl TuiReview {
                         tool: review.tool_name.unwrap_or(ReviewTool::Write),
                     },
                 };
-                (Either3::A(review), target)
+                (ReviewRequest::Destination { review }, target)
             }
             Self::Bash(review) => {
                 let target = ReviewTarget::Tool {
                     cwd: review.cwd.clone(),
                     subject: ReviewedTarget::Command(review.command.clone()),
                 };
-                (Either3::C(review), target)
+                (ReviewRequest::Bash { review }, target)
+            }
+            Self::Custom(review) => {
+                let target = ReviewTarget::Tool {
+                    cwd: review.cwd.clone(),
+                    subject: ReviewedTarget::Custom {
+                        name: review.custom_tool.clone(),
+                        allow_rule_save: review.rule_draft.is_some(),
+                    },
+                };
+                (ReviewRequest::Custom { review }, target)
             }
             Self::Policy { id, warning } => {
                 let review = PolicyWarningReview {
@@ -75,7 +96,10 @@ impl TuiReview {
                     diagnostic: warning.diagnostic.clone(),
                     tool_name: warning.tool_name().map(str::to_owned),
                 };
-                (Either3::B(review), ReviewTarget::Policy(warning))
+                (
+                    ReviewRequest::PolicyWarning { review },
+                    ReviewTarget::Policy(warning),
+                )
             }
         }
     }
@@ -160,7 +184,11 @@ impl TuiOutcome {
             self.scope,
         ) {
             (true, ReviewDecision::AllowOnce, None, None) => (true, "allow_once"),
-            (true, ReviewDecision::AllowPattern, Some(_), Some(_)) => (true, "allow_pattern"),
+            (true, ReviewDecision::AllowPattern, Some(_), Some(_))
+                if subject.allows_rule_save() =>
+            {
+                (true, "allow_pattern")
+            }
             (false, ReviewDecision::Deny, None, None) => (false, "deny"),
             (false, ReviewDecision::Cancel, None, None) => (false, "cancel"),
             _ => {

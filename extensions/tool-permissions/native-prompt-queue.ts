@@ -91,7 +91,8 @@ export type PromptInputAction =
   | "save_project"
   | "save_subcommands_user"
   | "save_subcommands_project"
-  | "edit_rule";
+  | "edit_user_rule"
+  | "edit_project_rule";
 
 type PromptKeys = {
   expand: boolean;
@@ -101,7 +102,8 @@ type PromptKeys = {
   deny: boolean;
   saveUser: boolean;
   saveProject: boolean;
-  editRule: boolean;
+  editUserRule: boolean;
+  editProjectRule: boolean;
   subcommands: boolean;
 };
 
@@ -116,6 +118,7 @@ type PromptRenderModel = {
   title: string;
   stickyHeader?: string;
   canSave: boolean;
+  editOnly?: boolean;
   publishedPreview: boolean;
   subcommands: string[];
 };
@@ -352,7 +355,7 @@ export function createPromptInteraction(
     renderHints(editor, canSave, hasMessage) {
       if (!steering) {
         const save = canSave
-          ? ` • Ctrl+A allow+save project • Ctrl+Shift+A allow+save user • Ctrl+E edit pattern${selected.length ? " • Ctrl+S subcommands" : ""}`
+          ? ` • Ctrl+A allow+save project • Ctrl+Shift+A allow+save user • Ctrl+E edit repo rule • Ctrl+Shift+E edit user rule${selected.length ? " • Ctrl+S subcommands" : ""}`
           : "";
         return {
           navigation: "Tab steering • Ctrl+D deny",
@@ -450,8 +453,10 @@ function routeFallbackInput(
   if (keys.subcommands && interaction.openSubcommands()) return "redraw";
   if (keys.saveUser) return "save_user";
   if (keys.saveProject) return "save_project";
-  if (keys.editRule)
-    return interaction.beginRuleEdit() ? "edit_rule" : undefined;
+  if (keys.editUserRule)
+    return interaction.beginRuleEdit() ? "edit_user_rule" : undefined;
+  if (keys.editProjectRule)
+    return interaction.beginRuleEdit() ? "edit_project_rule" : undefined;
   return keys.deny ? "deny" : "redraw";
 }
 
@@ -503,7 +508,13 @@ function createFallbackRenderer(
         ? [...painter.editor(contentWidth), ...styled("dim", hints.steering)]
         : []),
       ...styled("dim", hints.navigation),
-      ...styled("dim", hints.approval),
+      ...styled(
+        "dim",
+        hints.approval +
+          (model.editOnly && !steering
+            ? " • Ctrl+E edit repo rule • Ctrl+Shift+E edit user rule"
+            : ""),
+      ),
     ];
   };
 }

@@ -13,7 +13,8 @@ pub(crate) enum AuthorizationRoute {
     WritePath,
     EditPath,
     Bash,
-    TransitionalAuthorization,
+    Custom,
+    SubagentAuthorization,
 }
 
 impl AuthorizationRoute {
@@ -35,7 +36,8 @@ impl AuthorizationRoute {
             } else {
                 Self::ResultLookup
             }),
-            _ => Ok(Self::TransitionalAuthorization),
+            "subagent" | "subagent-tool-request" => Ok(Self::SubagentAuthorization),
+            _ => Ok(Self::Custom),
         }
     }
 }

@@ -366,7 +366,7 @@ test(
       rmSync(target);
       mkdirSync(target);
       const prompt = harness.prompts[0];
-      prompt.handleInput("\x05");
+      prompt.handleInput("\x1b[101;6u");
       await editorExited;
       await new Promise<void>((resolve) => setImmediate(resolve));
       const settledBeforeDenial = settled;

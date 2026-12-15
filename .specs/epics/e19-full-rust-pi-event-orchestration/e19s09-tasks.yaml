@@ -48,7 +48,10 @@ tasks:
       policy diagnostics. Unresolved compatibility and unsupported review contexts
       still delegate. Subagent
       launch and parent/child authorization stay in TypeScript until e24;
-      native lookup and result export stay in Rust.
+      native lookup and result export stay in Rust. Direct custom-tool policy,
+      warnings, and reviews run in Rust using Pi's live registry. Registered
+      tools with addressable fields support edited user rules; no broad quick
+      save is offered. Rust sends tagged requests to the shared presenter.
   - id: 3
     description: Remove superseded policy-bearing TypeScript bridge callbacks after parity verification.
     verify: npm run check
