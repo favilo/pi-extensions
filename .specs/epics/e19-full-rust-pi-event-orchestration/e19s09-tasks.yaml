@@ -79,5 +79,8 @@ tasks:
       passed. Path, Bash, and custom reviews with a session identity now share
       Rust-owned activation and cancellation (RED 20f35bfd). Bundled routing
       tests, strict Clippy, npm run check, permissions regressions (499 passed,
+      1 skipped), and both live Pi TUI smokes passed. Registered rich reviews now
+      receive a Rust-owned interaction and a bound preview registration (RED
+      f7bca7ee). Strict Clippy, npm run check, permission regressions (500 passed,
       1 skipped), and both live Pi TUI smokes passed. Do not mark passing until
       the remaining non-deferred routes pass parity verification.

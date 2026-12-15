@@ -79,6 +79,12 @@ export type NativePermissionReview =
   | { kind: "bash"; review: NativeBashReview }
   | { kind: "custom"; review: NativeCustomReview };
 
+export type NativeReviewActivation = {
+  signal: AbortSignal;
+  interaction: PromptInteraction;
+  trackPreview?(): number | null;
+};
+
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
@@ -99,11 +105,11 @@ export type NativeRegistrationBridge = {
     generate(before: string, after: string, contextLines: number): string;
     render(diff: string, path: string): string;
   };
-  /** A queue signal means Rust already activated the review; only present it. */
+  /** An activation carries the Rust-owned interaction and preview registration. */
   presentPermissionReview?(
     review: NativePermissionReview,
     context: PermissionContext,
-    queueSignal?: AbortSignal,
+    activation?: NativeReviewActivation,
   ): Promise<PermissionResult>;
   trackPermissionPreview?(
     toolCallId: string,

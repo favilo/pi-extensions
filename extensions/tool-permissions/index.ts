@@ -78,6 +78,7 @@ import {
   registerNativeToolPermissionsCallbacks,
   type NativeRegistrationBridge,
   type NativePermissionReview,
+  type NativeReviewActivation,
 } from "./native-registration-loader.ts";
 import { fatalNativeEngineUnavailable } from "./native-load-fatal.ts";
 import type {
@@ -789,6 +790,7 @@ async function presentScrollablePermission(
   signal: AbortSignal,
   toolCallId: string | undefined,
   previewText?: string,
+  activation?: NativeReviewActivation,
 ): Promise<PermissionResult> {
   if (ctx.mode !== "tui" || !ctx.ui.custom) {
     const bodyWithHeader = stickyHeader ? `${stickyHeader}\n\n${body}` : body;
@@ -875,21 +877,26 @@ async function presentScrollablePermission(
         )
       : []);
 
-  const interaction = createPromptInteraction(subcommandsToSave.length);
+  const interaction =
+    activation?.interaction ??
+    createPromptInteraction(subcommandsToSave.length);
   const restoreToolCard =
     toolCallId && ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded
       ? putPermissionPreviewInToolCard(toolCallId, previewText ?? body)
       : undefined;
   if (restoreToolCard) ctx.ui.setToolsExpanded?.(true);
-  const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
-  const reviewId =
-    !restoreToolCard && toolCallId && typeof pi.appendEntry === "function"
-      ? ctx.trackNativePreview
-        ? ctx.trackNativePreview(toolCallId, interaction)
-        : sessionId
-          ? interaction.trackPreviewInSession(sessionId, toolCallId)
-          : null
-      : null;
+  let reviewId: number | null = null;
+  if (!restoreToolCard && toolCallId && typeof pi.appendEntry === "function") {
+    if (activation) {
+      reviewId = activation.trackPreview?.() ?? null;
+    } else if (ctx.trackNativePreview) {
+      reviewId = ctx.trackNativePreview(toolCallId, interaction);
+    } else {
+      const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
+      if (sessionId)
+        reviewId = interaction.trackPreviewInSession(sessionId, toolCallId);
+    }
+  }
   const publishedPreview = typeof reviewId === "number";
   let detachAbortListener: (() => void) | undefined;
   const present = () =>
@@ -1167,7 +1174,7 @@ async function presentScrollablePermission(
     );
 
   try {
-    if (publishedPreview && toolCallId) {
+    if (typeof reviewId === "number" && toolCallId) {
       pi.appendEntry?.<PermissionPreview>("permission-preview", {
         title,
         body: previewText ?? body,
@@ -2526,7 +2533,7 @@ function presentRegisteredPermissionReview(
   request: NativePermissionReview,
   context: PermissionContext,
   steering: RegistrationSteering,
-  queueSignal?: AbortSignal,
+  activation?: NativeReviewActivation,
 ): Promise<PermissionResult> {
   const ctx: PermissionContext = {
     ...context,
@@ -2545,7 +2552,7 @@ function presentRegisteredPermissionReview(
     stickyHeader?: string,
     previewText?: string,
   ): Promise<PermissionResult> =>
-    queueSignal
+    activation
       ? presentScrollablePermission(
           pi,
           ctx,
@@ -2553,9 +2560,10 @@ function presentRegisteredPermissionReview(
           body,
           allowPattern,
           stickyHeader,
-          queueSignal,
+          activation.signal,
           target.toolCallId,
           previewText,
+          activation,
         )
       : askScrollablePermission(
           pi,
@@ -2698,13 +2706,13 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
         ),
       authorizeSubagentCall: (event, ctx) =>
         handleDeferredSubagentCall(event, ctx, pi, steering),
-      presentPermissionReview: (review, ctx, queueSignal) =>
+      presentPermissionReview: (review, ctx, activation) =>
         presentRegisteredPermissionReview(
           pi,
           review,
           ctx,
           steering,
-          queueSignal,
+          activation,
         ),
     } satisfies NativeRegistrationBridge),
     registrationNodeHost,

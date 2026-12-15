@@ -1,4 +1,5 @@
 use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistrationResponse};
+use crate::interactive::preview::SessionPreviews;
 use crate::tool_call::{
     AuthorizationRoute, ResultState, ToolCallId, ToolDecision, export, path, review::TuiPresenter,
 };
@@ -39,6 +40,7 @@ impl<'env> RegistrationBridge<'env> {
         project: Option<ProjectConfig>,
         node: Rc<NodeHost>,
         result_state: Arc<Mutex<ResultState>>,
+        previews: Option<SessionPreviews>,
     ) -> Result<()> {
         let source = self
             .bridge
@@ -52,7 +54,7 @@ impl<'env> RegistrationBridge<'env> {
         let authorization = Rc::new(ToolAuthorization {
             project,
             node,
-            tui: TuiPresenter::from_bridge(source, result_state)?,
+            tui: TuiPresenter::from_bridge(source, result_state, previews)?,
             diff: TextDiff::from_bridge(&source)?,
             edit: EditEngine::from_bridge(&source)?,
             catalog: self.bridge.pi().tool_catalog(),
@@ -556,10 +558,11 @@ pub fn register_callbacks(
         bridge.bridge.source(),
     )?;
     let preview_registered = previews.is_some();
+    let startup_previews = previews.clone();
     let startup_node = Rc::clone(&node);
     let startup = env.create_function_from_closure("toolPermissionsSessionStart", move |ctx| {
         let context: Object = ctx.get(1)?;
-        if let Some(previews) = &previews {
+        if let Some(previews) = &startup_previews {
             previews.bind_context(&context);
         }
         crate::lifecycle_callbacks::notify_session_start(*ctx.env, &context, &startup_node)?;
@@ -571,7 +574,13 @@ pub fn register_callbacks(
         .bridge
         .source()
         .and_then(|source| scoped_pi.project_config(&source).ok());
-    bridge.register_tool_call(active_token.clone(), project, node, result_state.clone())?;
+    bridge.register_tool_call(
+        active_token.clone(),
+        project,
+        node,
+        result_state.clone(),
+        previews,
+    )?;
     bridge.register_tool_result(active_token, result_state)?;
     bridge.registrations.push("session_shutdown".to_owned());
     bridge.registrations.push("command:permissions".to_owned());

@@ -5,11 +5,12 @@ use super::{
     ToolCallId, WarningOutcome,
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
-use crate::prompt::QueuedPrompt;
+use crate::interactive::preview::SessionPreviews;
+use crate::prompt::{PromptInteraction, QueuedPrompt};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
 use napi::bindgen_prelude::{
-    FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
+    FnArgs, Function, FunctionRef, JavaScriptClassExt, JsObjectValue, Object, PromiseRaw, Unknown,
 };
 use napi::{Env, JsValue, Result};
 use napi_derive::napi;
@@ -39,6 +40,7 @@ type BindReview<'env> = Function<
 pub(crate) struct TuiPresenter {
     present_review: FunctionRef<ReviewArguments, ReviewPromise>,
     result_state: Arc<Mutex<ResultState>>,
+    previews: Option<SessionPreviews>,
 }
 
 pub(crate) enum TuiReview {
@@ -132,6 +134,7 @@ impl TuiPresenter {
     pub(crate) fn from_bridge(
         source: Object,
         result_state: Arc<Mutex<ResultState>>,
+        previews: Option<SessionPreviews>,
     ) -> Result<Option<Self>> {
         let Some(present) =
             source.get::<Function<ReviewArguments, ReviewPromise>>("presentPermissionReview")?
@@ -141,7 +144,33 @@ impl TuiPresenter {
         Ok(Some(Self {
             present_review: present.bind(source)?.create_ref()?,
             result_state,
+            previews,
         }))
+    }
+
+    fn activation<'env>(
+        &self,
+        env: &'env Env,
+        signal: Object<'env>,
+        review: &ReviewRequest,
+        preview_target: Option<ToolCallId>,
+    ) -> Result<Object<'env>> {
+        let subcommands = match review {
+            ReviewRequest::Bash { review } => u32::try_from(review.subcommands.len())
+                .map_err(|error| napi::Error::from_reason(error.to_string()))?,
+            _ => 0,
+        };
+        let interaction = PromptInteraction::new(subcommands);
+        let mut activated = Object::new(env)?;
+        activated.set_named_property("signal", signal)?;
+        activated.set_named_property("interaction", interaction.clone().into_instance(env)?)?;
+        if let (Some(previews), Some(call_id)) = (&self.previews, preview_target) {
+            activated.set_named_property(
+                "trackPreview",
+                previews.bind_prompt(env, call_id, interaction)?,
+            )?;
+        }
+        Ok(activated)
     }
 
     pub(crate) fn present(
@@ -173,10 +202,12 @@ impl TuiPresenter {
                 context.get("signal")?,
                 active.clone(),
                 |signal| {
+                    let activation =
+                        self.activation(&env, signal, &review, steering_target.clone())?;
                     let bind: BindReview = present.get_named_property("bind")?;
                     bind.apply(
                         present,
-                        FnArgs::from(((), review, context.to_unknown(), signal)),
+                        FnArgs::from(((), review, context.to_unknown(), activation)),
                     )?
                     .create_ref()
                 },

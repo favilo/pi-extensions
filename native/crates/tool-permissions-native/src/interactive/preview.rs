@@ -1,11 +1,11 @@
 use crate::prompt::{PreviewReview, PromptInteraction};
 use crate::tool_call::ToolCallId;
 use dashmap::DashMap;
-use std::rc::Rc;
 use std::sync::{
     Arc, LazyLock, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
+use std::{cell::OnceCell, rc::Rc};
 
 use napi::bindgen_prelude::{
     ClassInstance, Either, FnArgs, Function, FunctionRef, JsObjectValue, Object,
@@ -72,8 +72,27 @@ impl SessionPreviews {
         self.0.closed.load(Ordering::Acquire)
     }
 
+    pub(crate) fn bind_prompt<'env>(
+        &self,
+        env: &'env Env,
+        call_id: ToolCallId,
+        prompt: PromptInteraction,
+    ) -> Result<Function<'env, (), Option<u32>>> {
+        let reviews = self.clone();
+        let tracked_id = OnceCell::new();
+        env.create_function_from_closure("trackBoundPermissionPreview", move |_| {
+            if reviews.is_closed() || !prompt.is_open() {
+                return Ok(None);
+            }
+            Ok(*tracked_id.get_or_init(|| reviews.track_call(call_id.clone(), &prompt)))
+        })
+    }
+
     pub(crate) fn track(&self, call_id: &str, prompt: &PromptInteraction) -> Option<u32> {
-        let call_id = ToolCallId::parse(call_id).ok()?;
+        self.track_call(ToolCallId::parse(call_id).ok()?, prompt)
+    }
+
+    fn track_call(&self, call_id: ToolCallId, prompt: &PromptInteraction) -> Option<u32> {
         let review = prompt.preview_review();
         if self.is_closed() || !review.is_open() {
             return None;
