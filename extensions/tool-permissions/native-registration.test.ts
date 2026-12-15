@@ -613,70 +613,89 @@ test("Rust offers a one-time TUI warning for an invalid Bash policy", async (t) 
   assert.equal(record.path, policy);
 });
 
-test(
-  "Rust cancels a queued policy warning without showing it",
-  { timeout: 5000 },
-  async (t) => {
-    let presentations = 0;
-    let showFirst!: () => void;
-    const firstShown = new Promise<void>((resolve) => {
-      showFirst = resolve;
-    });
-    let approveFirst!: () => void;
-    const firstApproval = new Promise<{
-      allowed: true;
-      decision: "allow_once";
-    }>((resolve) => {
-      approveFirst = () => resolve({ allowed: true, decision: "allow_once" });
-    });
-    t.after(approveFirst);
-    const fixture = createExportFixture(t, {
-      presentPermissionReview() {
-        presentations++;
-        showFirst();
-        return presentations === 1
-          ? firstApproval
-          : Promise.resolve({ allowed: true, decision: "allow_once" });
-      },
-    });
-    writeFileSync(
-      join(fixture.root, "permissions.toml"),
-      "[permissions.bash]\nallow = [{ command = '[' }]\n",
-    );
-    const context = {
-      hasUI: true,
-      mode: "tui",
-      sessionId: "queued-policy-warning",
-    };
-    const first = fixture.bash("printf first", context);
-    await firstShown;
+for (const [kind, denial] of [
+  [
+    "policy warning",
+    "Tool call blocked because the permission policy could not be read.",
+  ],
+  ["Bash review", "User denied bash command."],
+  ["path review", "User denied external read path."],
+  ["custom review", "User denied mcp__fixture__lookup."],
+] as const) {
+  test(
+    `Rust cancels a queued ${kind} without showing it`,
+    { timeout: 5000 },
+    async (t) => {
+      let presentations = 0;
+      let showFirst!: () => void;
+      const firstShown = new Promise<void>((resolve) => {
+        showFirst = resolve;
+      });
+      let approveFirst!: () => void;
+      const firstApproval = new Promise<{
+        allowed: true;
+        decision: "allow_once";
+      }>((resolve) => {
+        approveFirst = () => resolve({ allowed: true, decision: "allow_once" });
+      });
+      t.after(approveFirst);
+      const fixture = createExportFixture(t, {
+        registeredTools: ["mcp__fixture__lookup"],
+        presentPermissionReview() {
+          presentations++;
+          showFirst();
+          return presentations === 1
+            ? firstApproval
+            : Promise.resolve({ allowed: true, decision: "allow_once" });
+        },
+      });
+      if (kind === "policy warning") {
+        writeFileSync(
+          join(fixture.root, "permissions.toml"),
+          "[permissions.bash]\nallow = [{ command = '[' }]\n",
+        );
+      }
+      const path = join(fixture.root, "external.txt");
+      writeFileSync(path, "fixture");
+      const context = { hasUI: true, mode: "tui", sessionId: `queued-${kind}` };
+      const call = async (label: string, signal?: AbortSignal) => {
+        const options = { ...context, signal };
+        if (kind === "custom review") {
+          return fixture.callTool("mcp__fixture__lookup", { label }, options);
+        }
+        if (kind === "path review") {
+          const { result, delegated } = await fixture.readPath(
+            path,
+            label,
+            options,
+          );
+          return { result, delegated };
+        }
+        return fixture.bash(`printf ${label}`, options);
+      };
+      const first = call("first");
+      await firstShown;
 
-    const abort = new AbortController();
-    const queued = fixture.bash("printf second", {
-      ...context,
-      signal: abort.signal,
-    });
-    abort.abort();
-    const cancelled = await queued;
-    approveFirst();
+      const abort = new AbortController();
+      const queued = call("second", abort.signal);
+      abort.abort();
+      const cancelled = await queued;
+      approveFirst();
 
-    assert.deepEqual(await first, { result: undefined, delegated: false });
-    assert.equal(presentations, 1);
-    assert.deepEqual(cancelled, {
-      result: {
-        block: true,
-        reason:
-          "Tool call blocked because the permission policy could not be read.",
-      },
-      delegated: false,
-    });
-    assert.deepEqual(await fixture.bash("printf third", context), {
-      result: undefined,
-      delegated: false,
-    });
-    assert.equal(presentations, 2);
-  },
-);
+      assert.deepEqual(await first, { result: undefined, delegated: false });
+      assert.equal(presentations, 1);
+      assert.deepEqual(cancelled, {
+        result: { block: true, reason: denial },
+        delegated: false,
+      });
+      assert.deepEqual(await call("third"), {
+        result: undefined,
+        delegated: false,
+      });
+      assert.equal(presentations, 2);
+    },
+  );
+}
 
 test("Rust presents and settles a Bash review without delegating authorization", async (t) => {
   let captured: unknown;
