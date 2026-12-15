@@ -1,4 +1,7 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ToolCallEvent,
+} from "@earendil-works/pi-coding-agent";
 import type { NativeNodeHost } from "./node-host.ts";
 import type { PermissionContext, PermissionResult } from "./index.ts";
 import type { PromptInteraction } from "./native-prompt-queue.ts";
@@ -79,8 +82,13 @@ export type NativePermissionReview =
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
-  /** Temporary host boundary for UI, filesystem, and Pi-specific authorization behavior. */
+  /** Temporary fallback for non-subagent calls Rust cannot settle. */
   authorizeToolCall?(event: unknown, context: unknown): unknown;
+  /** Existing launch and child-bridge authorization, retained until e24. */
+  authorizeSubagentCall?(
+    event: ToolCallEvent,
+    context: PermissionContext,
+  ): unknown;
   /** Pi's edit engine without writing to disk. A string is the engine error. */
   editPreflight?(
     path: string,

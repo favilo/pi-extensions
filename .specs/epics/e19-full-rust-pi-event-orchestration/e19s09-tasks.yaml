@@ -60,7 +60,10 @@ tasks:
     status: todo
     evidence: >-
       Partial. Migrated export and read preparation and settlement; the temporary
-      shared TUI presenter and authorization, steering, and preview bridge callbacks remain.
-      Do not mark passing until the remaining authorization routes and callback
-      removal pass parity verification for non-deferred routes. Retain an
-      explicit adapter for the subagent paths deferred to e24.
+      shared TUI presenter and compatibility authorization, steering, and preview
+      callbacks remain. Rust now routes the subagent paths deferred to e24 to a
+      dedicated callback, with no compatibility fallback if it is missing. Isolated
+      RED a56df16e and the bundled regression verify route separation and blocking.
+      Formatting, strict Clippy, the native build, npm run check, the permissions
+      suite (494 passed, 1 skipped), and the lifecycle TUI smoke passed. Do not
+      mark passing until the remaining non-deferred routes pass parity verification.

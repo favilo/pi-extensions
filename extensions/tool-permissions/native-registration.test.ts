@@ -172,6 +172,77 @@ const assert = require("node:assert/strict");
   });
 });
 
+test("Rust keeps deferred subagent authorization separate from compatibility fallback", async () => {
+  const native = requireNativePackage(bundledNativePackagePath()) as Parameters<
+    typeof registerBundledNative
+  >[0];
+  for (const withSubagentAdapter of [true, false]) {
+    const handlers = new Map<
+      string,
+      (event: unknown, context: unknown) => unknown
+    >();
+    const requests: string[] = [];
+    registerBundledNative(
+      native,
+      {
+        version: NATIVE_CONTRACT_VERSION,
+        operation: "register_callbacks",
+        nonce: `split-authorization-${withSubagentAdapter}`,
+      },
+      {
+        on(
+          name: string,
+          handler: (event: unknown, context: unknown) => unknown,
+        ) {
+          handlers.set(name, handler);
+        },
+        registerCommand() {},
+        registerEntryRenderer() {},
+      },
+      {
+        authorizeToolCall() {
+          requests.push("compatibility");
+          return { block: true, reason: "compatibility" };
+        },
+        ...(withSubagentAdapter
+          ? {
+              authorizeSubagentCall() {
+                requests.push("subagent");
+                return { block: true, reason: "subagent" };
+              },
+            }
+          : {}),
+      },
+    );
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    for (const toolName of ["subagent", "subagent-tool-request"]) {
+      assert.deepEqual(
+        await call({ toolName, toolCallId: toolName, input: {} }, {}),
+        {
+          block: true,
+          reason: withSubagentAdapter
+            ? "subagent"
+            : "Subagent authorization is unavailable.",
+        },
+      );
+    }
+    assert.deepEqual(
+      await call(
+        { toolName: "fixture_custom", toolCallId: "custom", input: {} },
+        {},
+      ),
+      { block: true, reason: "compatibility" },
+    );
+    assert.deepEqual(
+      requests,
+      withSubagentAdapter
+        ? ["subagent", "subagent", "compatibility"]
+        : ["compatibility"],
+    );
+  }
+});
+
 test("Rust allows ordinary subagent result lookups without delegating export authorization", async () => {
   const native = requireNativePackage(bundledNativePackagePath()) as Parameters<
     typeof registerBundledNative

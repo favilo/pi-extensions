@@ -56,6 +56,10 @@ impl<'env> RegistrationBridge<'env> {
             edit: EditEngine::from_bridge(&source)?,
             catalog: self.bridge.pi().tool_catalog(),
             fallback: callback,
+            subagent: source
+                .get::<Function<AuthorizationArgs, Unknown<'static>>>("authorizeSubagentCall")?
+                .map(|method| method.create_ref())
+                .transpose()?,
         });
         let handler = self.bridge.env().create_function_from_closure(
             "rustToolPermissionsCall",
@@ -112,7 +116,14 @@ impl<'env> RegistrationBridge<'env> {
                             return Ok(decision);
                         }
                     }
-                    AuthorizationRoute::SubagentAuthorization => {}
+                    AuthorizationRoute::SubagentAuthorization => {
+                        return authorization.delegate_subagent(
+                            *ctx.env,
+                            event,
+                            ctx.get(1)?,
+                            is_active.clone(),
+                        );
+                    }
                 }
                 authorization.delegate(*ctx.env, event, ctx.get(1)?, is_active.clone())
             },
@@ -214,6 +225,7 @@ impl<'env> RegistrationBridge<'env> {
 type ToolCallOutcome = Either3<Object<'static>, Unknown<'static>, ()>;
 type PendingToolCall = PromiseRaw<'static, ToolCallOutcome>;
 type AuthorizationArgs = FnArgs<(Unknown<'static>, Unknown<'static>)>;
+type Authorizer = FunctionRef<AuthorizationArgs, Unknown<'static>>;
 
 struct ToolAuthorization {
     project: Option<ProjectConfig>,
@@ -222,7 +234,8 @@ struct ToolAuthorization {
     diff: Option<TextDiff>,
     edit: Option<EditEngine>,
     catalog: ToolCatalog,
-    fallback: FunctionRef<AuthorizationArgs, Unknown<'static>>,
+    fallback: Authorizer,
+    subagent: Option<Authorizer>,
 }
 
 impl ToolAuthorization {
@@ -233,11 +246,36 @@ impl ToolAuthorization {
         context: Unknown<'static>,
         active: impl Fn() -> bool + 'static,
     ) -> Result<PendingToolCall> {
+        Self::invoke_authorizer(&self.fallback, env, event, context, active)
+    }
+
+    fn delegate_subagent(
+        &self,
+        env: Env,
+        event: Object<'static>,
+        context: Unknown<'static>,
+        active: impl Fn() -> bool + 'static,
+    ) -> Result<PendingToolCall> {
+        let Some(callback) = &self.subagent else {
+            return PromiseRaw::resolve(
+                &env,
+                Either3::A(blocked(env, "Subagent authorization is unavailable.")?),
+            );
+        };
+        Self::invoke_authorizer(callback, env, event, context, active)
+    }
+
+    fn invoke_authorizer(
+        callback: &Authorizer,
+        env: Env,
+        event: Object<'static>,
+        context: Unknown<'static>,
+        active: impl Fn() -> bool + 'static,
+    ) -> Result<PendingToolCall> {
         if !active() {
             return closed_session(env);
         }
-        let result = self
-            .fallback
+        let result = callback
             .borrow_back(&env)?
             .call(FnArgs::from((event.to_unknown(), context)))?;
         PromiseRaw::resolve(&env, result)?.then(move |settled| {

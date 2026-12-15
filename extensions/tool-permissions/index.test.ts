@@ -37,7 +37,12 @@ exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   pi.on("session_start", (event, ctx) => {
     if (ctx.hasUI) ctx.ui.notify("Rust native registration active.", "info");
   });
-  pi.on("tool_call", (event, ctx) => bridge.authorizeToolCall(event, ctx));
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return bridge.authorizeSubagentCall(event, ctx);
+    }
+    return bridge.authorizeToolCall(event, ctx);
+  });
   pi.on("tool_result", () => undefined);
   pi.on("session_shutdown", () => undefined);
   pi.registerCommand("permissions", { description: "Edit user or local tool permissions", handler: () => {} });
@@ -160,6 +165,9 @@ exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   }
   pi.on("tool_call", (event, ctx) => {
     if (ctx.mode === "child") return undefined;
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return bridge.authorizeSubagentCall(event, ctx);
+    }
     return bridge.authorizeToolCall(event, ctx);
   });
   pi.on("tool_result", () => undefined);
@@ -224,7 +232,12 @@ exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   pi.on("session_start", (event, ctx) => {
     if (ctx.hasUI) ctx.ui.notify("WASM tool-permissions active.", "info");
   });
-  pi.on("tool_call", (event, ctx) => bridge.authorizeToolCall(event, ctx));
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return bridge.authorizeSubagentCall(event, ctx);
+    }
+    return bridge.authorizeToolCall(event, ctx);
+  });
   return {
     version: 1,
     operation: "register_callbacks",

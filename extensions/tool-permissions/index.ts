@@ -6,6 +6,7 @@ import {
   isToolCallEventType,
   renderDiff,
   type ExtensionAPI,
+  type ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
@@ -2435,7 +2436,36 @@ function registeredPermissionContext(
   };
 }
 
-async function handleRegisteredToolCall(
+async function handleDeferredSubagentCall(
+  event: ToolCallEvent,
+  extensionContext: PermissionContext,
+  pi: ExtensionAPI,
+  steering: RegistrationSteering,
+): Promise<ToolCallEventResult> {
+  const ctx = registeredPermissionContext(
+    extensionContext,
+    event.toolCallId,
+    steering,
+  );
+  if (isToolCallEventType<"subagent", SubagentInput>("subagent", event)) {
+    return handleSubagentPermission(event.input, ctx, pi);
+  }
+  if (event.toolName !== "subagent-tool-request") {
+    return { block: true, reason: "Invalid deferred subagent call." };
+  }
+  // The parent permission boundary authorizes this child-side bridge's payload.
+  logSubagentDebug("bridge-hook-bypass", {
+    toolName: event.toolName,
+    input: event.input,
+    mode: ctx.mode,
+    hasUI: ctx.hasUI,
+    hasCustomUI: typeof ctx.ui.custom === "function",
+    result: undefined,
+  });
+  return undefined;
+}
+
+async function handleCompatibilityToolCall(
   event: any,
   extensionContext: PermissionContext,
   pi: ExtensionAPI,
@@ -2446,20 +2476,14 @@ async function handleRegisteredToolCall(
     event.toolCallId,
     steering,
   );
-  // Child sessions expose this bridge as their only tool. Its payload is
-  // authorized by the parent boundary, so the child-side policy must not
-  // intercept it as an unknown standalone tool.
-  if (event.toolName === "subagent-tool-request") {
-    logSubagentDebug("bridge-hook-bypass", {
-      toolName: event.toolName,
-      input: event.input,
-      mode: ctx.mode,
-      hasUI: ctx.hasUI,
-      hasCustomUI: typeof ctx.ui.custom === "function",
-      result: undefined,
-    });
-    // Undefined is the extension hook's allow/no-op result, not a denial.
-    return undefined;
+  if (
+    event.toolName === "subagent" ||
+    event.toolName === "subagent-tool-request"
+  ) {
+    return {
+      block: true,
+      reason: "Subagent authorization is unavailable through compatibility.",
+    };
   }
 
   if (isToolCallEventType("read", event)) {
@@ -2483,10 +2507,6 @@ async function handleRegisteredToolCall(
 
   if (isToolCallEventType("bash", event)) {
     return handleBashPermission(event.input, ctx, pi);
-  }
-
-  if (isToolCallEventType<"subagent", SubagentInput>("subagent", event)) {
-    return handleSubagentPermission(event.input, ctx, pi);
   }
 
   if (event.toolName === "subagent_result") {
@@ -2643,7 +2663,14 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
         renderText: (text, width) => new Text(text, 0, 0).render(width),
       },
       authorizeToolCall: (event, ctx) =>
-        handleRegisteredToolCall(event, ctx as PermissionContext, pi, steering),
+        handleCompatibilityToolCall(
+          event,
+          ctx as PermissionContext,
+          pi,
+          steering,
+        ),
+      authorizeSubagentCall: (event, ctx) =>
+        handleDeferredSubagentCall(event, ctx, pi, steering),
       presentPermissionReview: (review, ctx) =>
         presentRegisteredPermissionReview(pi, review, ctx, steering),
     } satisfies NativeRegistrationBridge),

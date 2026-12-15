@@ -52,7 +52,14 @@ exports.probe = (request) => ({
 });
 exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   pi.on("session_start", () => undefined);
-  pi.on("tool_call", (event, ctx) => bridge.authorizeToolCall?.(event, ctx));
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return typeof bridge.authorizeSubagentCall === "function"
+        ? bridge.authorizeSubagentCall(event, ctx)
+        : { block: true, reason: "Subagent authorization is unavailable." };
+    }
+    return bridge.authorizeToolCall?.(event, ctx);
+  });
   pi.on("tool_result", () => undefined);
   pi.on("session_shutdown", (event, ctx) =>
     bridge.handleSessionShutdown?.(event, ctx),
