@@ -95,12 +95,18 @@ function registerBundledNative(
         presentPermissionReview(
           request: { kind: string; review: unknown },
           context: unknown,
+          activation: unknown,
         ) {
           assert.match(
             request.kind,
             /^(destination|policy_warning|bash|custom)$/,
           );
-          return presentPermissionReview.call(this, request.review, context);
+          return presentPermissionReview.call(
+            this,
+            request.review,
+            context,
+            activation,
+          );
         },
       });
     }
@@ -309,7 +315,12 @@ function createExportFixture(
       generate(before: string, after: string, contextLines: number): string;
       render(diff: string, path: string): string;
     };
-    presentPermissionReview?: (request: unknown, context: unknown) => unknown;
+    preview?: boolean;
+    presentPermissionReview?: (
+      request: unknown,
+      context: unknown,
+      activation: unknown,
+    ) => unknown;
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "pi-wasm-export-authorization-"));
@@ -347,6 +358,9 @@ function createExportFixture(
         return { block: true, reason: "delegated to TypeScript" };
       },
       presentPermissionReview: options.presentPermissionReview,
+      textRenderer: options.preview
+        ? { renderText: (text: string) => [text] }
+        : undefined,
       diffPreview: options.diffPreview,
       editPreflight: dryRunEdit,
       projectConfig: {
@@ -453,6 +467,49 @@ function createExportFixture(
         .map((line) => JSON.parse(line)),
   };
 }
+
+test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
+  let activation: unknown;
+  const previewIds: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    preview: true,
+    presentPermissionReview(_review, _context, activeReview) {
+      activation = activeReview;
+      if (
+        activeReview &&
+        typeof activeReview === "object" &&
+        "trackPreview" in activeReview &&
+        typeof activeReview.trackPreview === "function"
+      ) {
+        previewIds.push(
+          activeReview.trackPreview(),
+          activeReview.trackPreview(),
+        );
+      }
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  const result = await fixture.bash("printf first && printf second", {
+    mode: "tui",
+    hasUI: true,
+    sessionId: "bound-rich-preview",
+  });
+
+  assert.ok(
+    activation && typeof activation === "object" && "interaction" in activation,
+    "the activated review must have a Rust-created interaction",
+  );
+  assert.ok("signal" in activation && activation.signal instanceof AbortSignal);
+  assert.ok(
+    activation.interaction &&
+      typeof activation.interaction === "object" &&
+      "takeSettlement" in activation.interaction,
+  );
+  assert.equal(result.delegated, false);
+  assert.equal(previewIds.length, 2);
+  assert.equal(typeof previewIds[0], "number");
+  assert.equal(previewIds[1], previewIds[0]);
+});
 
 test("Rust binds rich-review allow steering to the matching result exactly once", async (t) => {
   const fixture = createExportFixture(t, {
