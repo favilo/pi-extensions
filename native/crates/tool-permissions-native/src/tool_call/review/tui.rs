@@ -29,6 +29,17 @@ pub enum ReviewRequest {
     Bash { review: BashReview },
     Custom { review: CustomReview },
 }
+impl ReviewRequest {
+    fn interaction(&self) -> Result<PromptInteraction> {
+        let subcommands = match self {
+            Self::Bash { review } => u32::try_from(review.subcommands.len())
+                .map_err(|error| napi::Error::from_reason(error.to_string()))?,
+            _ => 0,
+        };
+        Ok(PromptInteraction::new(subcommands))
+    }
+}
+
 type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>, Option<Object<'static>>)>;
 type ReviewPromise = PromiseRaw<'static, TuiOutcome>;
 type BindReview<'env> = Function<
@@ -152,15 +163,9 @@ impl TuiPresenter {
         &self,
         env: &'env Env,
         signal: Object<'env>,
-        review: &ReviewRequest,
+        interaction: PromptInteraction,
         preview_target: Option<ToolCallId>,
     ) -> Result<Object<'env>> {
-        let subcommands = match review {
-            ReviewRequest::Bash { review } => u32::try_from(review.subcommands.len())
-                .map_err(|error| napi::Error::from_reason(error.to_string()))?,
-            _ => 0,
-        };
-        let interaction = PromptInteraction::new(subcommands);
         let mut activated = Object::new(env)?;
         activated.set_named_property("signal", signal)?;
         activated.set_named_property("interaction", interaction.clone().into_instance(env)?)?;
@@ -197,22 +202,32 @@ impl TuiPresenter {
         let result_state = Arc::clone(&self.result_state);
         let present = self.present_review.borrow_back(&env)?;
         let pending = if let Some(queue) = queue {
-            queue.present(
-                &env,
-                context.get("signal")?,
-                active.clone(),
-                |signal| {
-                    let activation =
-                        self.activation(&env, signal, &review, steering_target.clone())?;
-                    let bind: BindReview = present.get_named_property("bind")?;
-                    bind.apply(
-                        present,
-                        FnArgs::from(((), review, context.to_unknown(), activation)),
-                    )?
-                    .create_ref()
-                },
-                TuiOutcome::queue_resolution,
-            )?
+            let interaction = review.interaction()?;
+            queue
+                .present(
+                    &env,
+                    context.get("signal")?,
+                    active.clone(),
+                    |signal| {
+                        let activation = self.activation(
+                            &env,
+                            signal,
+                            interaction.clone(),
+                            steering_target.clone(),
+                        )?;
+                        let bind: BindReview = present.get_named_property("bind")?;
+                        bind.apply(
+                            present,
+                            FnArgs::from(((), review, context.to_unknown(), activation)),
+                        )?
+                        .create_ref()
+                    },
+                    TuiOutcome::queue_resolution,
+                )?
+                .finally(move |_| {
+                    interaction.take_settlement();
+                    Ok(())
+                })?
         } else {
             present
                 .call(FnArgs::from((review, context.to_unknown(), None)))?

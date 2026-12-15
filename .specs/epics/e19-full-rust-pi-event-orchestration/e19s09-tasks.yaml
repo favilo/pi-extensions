@@ -82,5 +82,9 @@ tasks:
       1 skipped), and both live Pi TUI smokes passed. Registered rich reviews now
       receive a Rust-owned interaction and a bound preview registration (RED
       f7bca7ee). Strict Clippy, npm run check, permission regressions (500 passed,
+      1 skipped), and both live Pi TUI smokes passed. Rust also closes the
+      interaction after native queue settlement, even if an aborted presenter
+      does not finish (RED 29f777f3). Seven bundled review tests, strict Clippy,
+      npm run check:ci, the full suite (46 Rust and 501 TypeScript passed,
       1 skipped), and both live Pi TUI smokes passed. Do not mark passing until
       the remaining non-deferred routes pass parity verification.
