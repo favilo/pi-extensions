@@ -4,12 +4,18 @@ use super::{
     BashReview, CustomReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget,
     ToolCallId, WarningOutcome,
 };
+use crate::contract::{PromptQueueDecision, PromptQueueResolution};
+use crate::prompt::QueuedPrompt;
 use crate::rule_save::destination::PolicyScope;
-use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, Object, PromiseRaw, Unknown};
+use crate::tool_call::ResultState;
+use napi::bindgen_prelude::{
+    FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
+};
 use napi::{Env, JsValue, Result};
 use napi_derive::napi;
-use pi_api::NodeHost;
-use std::rc::Rc;
+use parking_lot::Mutex;
+use pi_api::{NodeHost, ScopedPi};
+use std::{rc::Rc, sync::Arc};
 
 #[napi(
     discriminant = "kind",
@@ -22,10 +28,18 @@ pub enum ReviewRequest {
     Bash { review: BashReview },
     Custom { review: CustomReview },
 }
-type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>)>;
+type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>, Option<Object<'static>>)>;
 type ReviewPromise = PromiseRaw<'static, TuiOutcome>;
+type BindReview<'env> = Function<
+    'env,
+    FnArgs<((), ReviewRequest, Unknown<'static>, Object<'env>)>,
+    Function<'env, (), ReviewPromise>,
+>;
 
-pub(crate) struct TuiPresenter(FunctionRef<ReviewArguments, ReviewPromise>);
+pub(crate) struct TuiPresenter {
+    present_review: FunctionRef<ReviewArguments, ReviewPromise>,
+    result_state: Arc<Mutex<ResultState>>,
+}
 
 pub(crate) enum TuiReview {
     Destination(DestinationReview),
@@ -57,6 +71,15 @@ pub(crate) struct PolicyWarningReview {
 }
 
 impl TuiReview {
+    fn steering_target(&self) -> Option<ToolCallId> {
+        match self {
+            Self::Destination(review) => ToolCallId::parse(&review.tool_call_id).ok(),
+            Self::Bash(review) => ToolCallId::parse(&review.tool_call_id).ok(),
+            Self::Custom(review) => ToolCallId::parse(&review.tool_call_id).ok(),
+            Self::Policy { id, warning } => warning.tool_name().map(|_| id.clone()),
+        }
+    }
+
     fn into_request(self) -> (ReviewRequest, ReviewTarget) {
         match self {
             Self::Destination(review) => {
@@ -106,13 +129,19 @@ impl TuiReview {
 }
 
 impl TuiPresenter {
-    pub(crate) fn from_bridge(source: Object) -> Result<Option<Self>> {
+    pub(crate) fn from_bridge(
+        source: Object,
+        result_state: Arc<Mutex<ResultState>>,
+    ) -> Result<Option<Self>> {
         let Some(present) =
             source.get::<Function<ReviewArguments, ReviewPromise>>("presentPermissionReview")?
         else {
             return Ok(None);
         };
-        Ok(Some(Self(present.bind(source)?.create_ref()?)))
+        Ok(Some(Self {
+            present_review: present.bind(source)?.create_ref()?,
+            result_state,
+        }))
     }
 
     pub(crate) fn present(
@@ -121,26 +150,73 @@ impl TuiPresenter {
         review: TuiReview,
         context: Object<'static>,
         node: Rc<NodeHost>,
-        active: impl Fn() -> bool + 'static,
+        active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<PromiseRaw<'static, Option<String>>> {
+        let queue = match &review {
+            TuiReview::Policy { id, .. } => {
+                ScopedPi::session_id(&context)
+                    .ok()
+                    .map(|session_id| QueuedPrompt {
+                        session_id,
+                        tool_call_id: id.clone(),
+                    })
+            }
+            _ => None,
+        };
+        let steering_target = review.steering_target();
         let (review, target) = review.into_request();
-        self.0
-            .borrow_back(&env)?
-            .call(FnArgs::from((review, context.to_unknown())))?
-            .then(move |reply| {
-                if !active() {
-                    return Ok(Some("Permission session is closed.".to_owned()));
+        let result_state = Arc::clone(&self.result_state);
+        let present = self.present_review.borrow_back(&env)?;
+        let pending = if let Some(queue) = queue {
+            queue.present(
+                &env,
+                context.get("signal")?,
+                active.clone(),
+                |signal| {
+                    let bind: BindReview = present.get_named_property("bind")?;
+                    bind.apply(
+                        present,
+                        FnArgs::from(((), review, context.to_unknown(), signal)),
+                    )?
+                    .create_ref()
+                },
+                TuiOutcome::queue_resolution,
+            )?
+        } else {
+            present
+                .call(FnArgs::from((review, context.to_unknown(), None)))?
+                .then(|reply| Ok(Some(reply.value)))?
+        };
+        pending.then(move |reply| {
+            if !active() {
+                return Ok(Some("Permission session is closed.".to_owned()));
+            }
+            let outcome = reply.value.unwrap_or(TuiOutcome {
+                allowed: false,
+                decision: ReviewDecision::Cancel,
+                steering: None,
+                pattern: None,
+                scope: None,
+            });
+            let denial = match target {
+                ReviewTarget::Tool { cwd, subject } => {
+                    outcome.settle(reply.env, &node, &cwd, &subject)
                 }
-                Ok(match target {
-                    ReviewTarget::Tool { cwd, subject } => {
-                        reply.value.settle(reply.env, &node, &cwd, &subject)
-                    }
-                    ReviewTarget::Policy(warning) => {
-                        let outcome = reply.value.warning_outcome();
-                        warning.settle(reply.env, &node, outcome, reply.value.steering.as_deref())
-                    }
-                })
-            })
+                ReviewTarget::Policy(warning) => warning.settle(
+                    reply.env,
+                    &node,
+                    outcome.warning_outcome(),
+                    outcome.steering.as_deref(),
+                ),
+            };
+            if denial.is_none()
+                && active()
+                && let (Some(id), Some(text)) = (steering_target, outcome.steering)
+            {
+                result_state.lock().record_steering(id, text);
+            }
+            Ok(denial)
+        })
     }
 }
 
@@ -162,6 +238,17 @@ pub enum ReviewDecision {
 }
 
 impl TuiOutcome {
+    fn queue_resolution(&self) -> PromptQueueResolution {
+        let decision = match self.warning_outcome() {
+            WarningOutcome::AllowOnce => PromptQueueDecision::Allow,
+            _ => PromptQueueDecision::Deny,
+        };
+        PromptQueueResolution {
+            decision,
+            steering: self.steering.clone(),
+        }
+    }
+
     fn warning_outcome(&self) -> WarningOutcome {
         match (self.allowed, &self.decision, &self.pattern, self.scope) {
             (true, ReviewDecision::AllowOnce, None, None) => WarningOutcome::AllowOnce,
@@ -171,7 +258,7 @@ impl TuiOutcome {
     }
 
     fn settle(
-        self,
+        &self,
         env: Env,
         node: &NodeHost,
         cwd: &str,
@@ -179,7 +266,7 @@ impl TuiOutcome {
     ) -> Option<String> {
         let (allowed, label) = match (
             self.allowed,
-            self.decision,
+            &self.decision,
             self.pattern.as_ref(),
             self.scope,
         ) {
@@ -199,7 +286,7 @@ impl TuiOutcome {
             }
         };
         let mut line = subject.audit_record(cwd, label);
-        if let (Some(pattern), Some(scope)) = (self.pattern, self.scope) {
+        if let (Some(pattern), Some(scope)) = (self.pattern.as_deref(), self.scope) {
             line["pattern"] = pattern.into();
             line["scope"] = scope.as_str().into();
         }

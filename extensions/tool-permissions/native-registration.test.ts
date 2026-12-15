@@ -370,9 +370,14 @@ function createExportFixture(
     },
   );
   const toolCall = handlers.get("tool_call");
+  const toolResult = handlers.get("tool_result");
   assert.ok(toolCall);
+  assert.ok(toolResult);
   return {
     root,
+    toolResult(toolCallId: string) {
+      return toolResult({ toolCallId, content: [] }, {});
+    },
     async exportContext(path = "@export.json", context = {}) {
       const input = { id: "child-1", full_context: path };
       const result = await toolCall(
@@ -448,6 +453,38 @@ function createExportFixture(
         .map((line) => JSON.parse(line)),
   };
 }
+
+test("Rust binds rich-review allow steering to the matching result exactly once", async (t) => {
+  const fixture = createExportFixture(t, {
+    presentPermissionReview() {
+      return Promise.resolve({
+        allowed: true,
+        decision: "allow_once",
+        steering: "Summarize only the relevant lines.",
+      });
+    },
+  });
+  const file = join(fixture.root, "external.txt");
+  writeFileSync(file, "fixture");
+
+  const review = await fixture.readPath(file, undefined, {
+    mode: "tui",
+    hasUI: true,
+  });
+
+  assert.equal(review.result, undefined);
+  assert.equal(review.delegated, false);
+  assert.equal(fixture.toolResult("different-call"), undefined);
+  assert.deepEqual(fixture.toolResult("read"), {
+    content: [
+      {
+        type: "text",
+        text: '\n\n<user-steering source="permission-prompt">\nSummarize only the relevant lines.\n</user-steering>',
+      },
+    ],
+  });
+  assert.equal(fixture.toolResult("read"), undefined);
+});
 
 test("Rust reviews custom tools and drafts rules only for registered names", async (t) => {
   const requests: unknown[] = [];
@@ -576,6 +613,71 @@ test("Rust offers a one-time TUI warning for an invalid Bash policy", async (t) 
   assert.equal(record.path, policy);
 });
 
+test(
+  "Rust cancels a queued policy warning without showing it",
+  { timeout: 5000 },
+  async (t) => {
+    let presentations = 0;
+    let showFirst!: () => void;
+    const firstShown = new Promise<void>((resolve) => {
+      showFirst = resolve;
+    });
+    let approveFirst!: () => void;
+    const firstApproval = new Promise<{
+      allowed: true;
+      decision: "allow_once";
+    }>((resolve) => {
+      approveFirst = () => resolve({ allowed: true, decision: "allow_once" });
+    });
+    t.after(approveFirst);
+    const fixture = createExportFixture(t, {
+      presentPermissionReview() {
+        presentations++;
+        showFirst();
+        return presentations === 1
+          ? firstApproval
+          : Promise.resolve({ allowed: true, decision: "allow_once" });
+      },
+    });
+    writeFileSync(
+      join(fixture.root, "permissions.toml"),
+      "[permissions.bash]\nallow = [{ command = '[' }]\n",
+    );
+    const context = {
+      hasUI: true,
+      mode: "tui",
+      sessionId: "queued-policy-warning",
+    };
+    const first = fixture.bash("printf first", context);
+    await firstShown;
+
+    const abort = new AbortController();
+    const queued = fixture.bash("printf second", {
+      ...context,
+      signal: abort.signal,
+    });
+    abort.abort();
+    const cancelled = await queued;
+    approveFirst();
+
+    assert.deepEqual(await first, { result: undefined, delegated: false });
+    assert.equal(presentations, 1);
+    assert.deepEqual(cancelled, {
+      result: {
+        block: true,
+        reason:
+          "Tool call blocked because the permission policy could not be read.",
+      },
+      delegated: false,
+    });
+    assert.deepEqual(await fixture.bash("printf third", context), {
+      result: undefined,
+      delegated: false,
+    });
+    assert.equal(presentations, 2);
+  },
+);
+
 test("Rust presents and settles a Bash review without delegating authorization", async (t) => {
   let captured: unknown;
   const fixture = createExportFixture(t, {
@@ -616,6 +718,7 @@ test("Rust presents and settles a Bash review without delegating authorization",
   assert.equal(record.path, undefined);
   assert.equal(record.decision, "deny");
   assert.equal(record.steering, "Use the fixture output instead.");
+  assert.equal(fixture.toolResult("bash"), undefined);
 });
 
 test("Rust asks for explicit Bash approval in RPC even under a broad allow", async (t) => {
@@ -2049,7 +2152,13 @@ test("Rust allows an external read once after RPC confirmation", async (t) => {
 
 for (const mode of [undefined, "tui"] as const) {
   test(`Rust uses confirm-only UI for external reads with mode ${mode ?? "unset"}`, async (t) => {
-    const fixture = createExportFixture(t);
+    let richReviews = 0;
+    const fixture = createExportFixture(t, {
+      presentPermissionReview() {
+        richReviews++;
+        return Promise.resolve({ allowed: false, decision: "deny" });
+      },
+    });
     const file = join(fixture.root, "external.txt");
     writeFileSync(file, "fixture");
     const prompts: string[] = [];
@@ -2071,6 +2180,11 @@ for (const mode of [undefined, "tui"] as const) {
       delegated: false,
       path: realpathSync(file),
     });
+    assert.equal(
+      richReviews,
+      0,
+      "plain confirmation must skip the rich presenter",
+    );
     assert.deepEqual(prompts, ["Allow external read path?"]);
     assert.equal(fixture.readAudit().decision, "allow_once");
   });

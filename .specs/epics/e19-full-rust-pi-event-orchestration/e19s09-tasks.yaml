@@ -65,5 +65,16 @@ tasks:
       dedicated callback, with no compatibility fallback if it is missing. Isolated
       RED a56df16e and the bundled regression verify route separation and blocking.
       Formatting, strict Clippy, the native build, npm run check, the permissions
-      suite (494 passed, 1 skipped), and the lifecycle TUI smoke passed. Do not
-      mark passing until the remaining non-deferred routes pass parity verification.
+      suite (494 passed, 1 skipped), and the lifecycle TUI smoke passed. Confirm-only
+      TUI reviews now use Rust's confirmation queue even with a presenter registered
+      (RED 35535205). The bundled rich-review test, strict Clippy, npm run check,
+      permissions suite (494 passed, 1 skipped), and lifecycle TUI smoke still pass.
+      Rust also binds rich-review approval steering to the matching result after
+      settlement (RED e4a738e3); denials do not leave result state. Bundled steering
+      tests, strict Clippy, npm run check, permissions regressions (495 passed,
+      1 skipped), and both Pi TUI smokes passed. Rust now queues policy warnings
+      with a session identity and cancels waiting warnings without presenting
+      them (RED b2f582f9). Bundled queue tests, strict Clippy, npm run check,
+      permissions regressions (496 passed, 1 skipped), and both Pi TUI smokes
+      passed. Do not mark passing until the remaining non-deferred routes pass
+      parity verification.

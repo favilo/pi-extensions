@@ -5,6 +5,6 @@ mod presenter;
 mod queue;
 mod renderer;
 
-pub(crate) use confirmation::QueuedConfirmation;
+pub(crate) use confirmation::{QueuedConfirmation, QueuedPrompt};
 pub(crate) use interaction::{PreviewReview, PromptInteraction};
 pub(crate) use queue::{close, decide};

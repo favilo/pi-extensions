@@ -99,10 +99,11 @@ export type NativeRegistrationBridge = {
     generate(before: string, after: string, contextLines: number): string;
     render(diff: string, path: string): string;
   };
-  /** Temporary adapter for presenting a review already prepared by Rust. */
+  /** A queue signal means Rust already activated the review; only present it. */
   presentPermissionReview?(
     review: NativePermissionReview,
     context: PermissionContext,
+    queueSignal?: AbortSignal,
   ): Promise<PermissionResult>;
   trackPermissionPreview?(
     toolCallId: string,

@@ -304,8 +304,11 @@ impl ReviewPresentation {
         let mode = context.get::<String>("mode")?;
         match mode.as_deref() {
             Some("rpc") => Ok(Self::Confirmation),
-            Some("tui") if tui_available => Ok(Self::Tui),
-            _ => Self::confirm_only(context, mode.as_deref() == Some("tui")),
+            Some("tui") => match Self::confirm_only(context, true)? {
+                Self::Delegate if tui_available => Ok(Self::Tui),
+                presentation => Ok(presentation),
+            },
+            _ => Self::confirm_only(context, false),
         }
     }
 
@@ -313,8 +316,8 @@ impl ReviewPresentation {
         let Some(ui) = context.get::<Object>("ui")? else {
             return Ok(Self::Delegate);
         };
-        // Do not replace a rich TUI review with plain confirmation just because
-        // the native presenter is missing. The legacy presenter can still use it.
+        // A rich TUI context must keep its richer review, through the native
+        // presenter when present or the compatibility path otherwise.
         if is_tui
             && ui
                 .get::<Unknown>("custom")?

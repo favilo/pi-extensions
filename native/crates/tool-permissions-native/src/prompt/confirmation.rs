@@ -1,4 +1,4 @@
-//! Pi confirmation dialogs dispatched through the shared permission queue.
+//! Dispatch registered permission presenters through the shared session queue.
 
 use super::queue::{self, PromptHandle};
 use crate::CONTRACT_VERSION;
@@ -7,11 +7,15 @@ use crate::contract::{
 };
 use crate::tool_call::ToolCallId;
 use napi::bindgen_prelude::{
-    FnArgs, Function, FunctionRef, JsObjectValue, Object, Promise, PromiseRaw,
+    FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, Object, Promise, PromiseRaw,
+    ToNapiValue,
 };
 use napi::{Env, JsValue, Result};
 use pi_api::Ui;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 pub(crate) struct QueuedConfirmation {
     pub session_id: String,
@@ -28,39 +32,74 @@ impl QueuedConfirmation {
         parent: Option<Object>,
         is_active: impl Fn() -> bool + 'static,
     ) -> Result<PromiseRaw<'static, Option<PromptQueueDecision>>> {
-        if parent.as_ref().map(aborted).transpose()?.unwrap_or(false) {
-            return PromiseRaw::resolve(&env, None);
+        QueuedPrompt {
+            session_id: self.session_id,
+            tool_call_id: self.tool_call_id,
         }
-        let dialog = Controller::new(&env)?;
-        let listener = parent.map(|_| Controller::new(&env)).transpose()?;
-        let confirm =
-            Ui::prepare_confirmation(ui, self.title, self.body, options(&env, dialog.signal)?)?;
+        .present(
+            &env,
+            parent,
+            is_active,
+            |signal| Ui::prepare_confirmation(ui, self.title, self.body, options(&env, signal)?),
+            |allow| resolution(*allow),
+        )?
+        .then(|reply| Ok(reply.value.map(|allow| resolution(allow).decision)))
+    }
+}
+
+pub(crate) struct QueuedPrompt {
+    pub session_id: String,
+    pub tool_call_id: ToolCallId,
+}
+
+impl QueuedPrompt {
+    pub(crate) fn present<'env, T: FromNapiValue + ToNapiValue + 'static>(
+        self,
+        env: &'env Env,
+        parent: Option<Object>,
+        is_active: impl Fn() -> bool + 'static,
+        prepare: impl FnOnce(Object<'env>) -> Result<FunctionRef<(), PromiseRaw<'static, T>>>,
+        resolution_for: impl Fn(&T) -> PromptQueueResolution + 'static,
+    ) -> Result<PromiseRaw<'static, Option<T>>> {
+        if parent.as_ref().map(aborted).transpose()?.unwrap_or(false) {
+            return PromiseRaw::resolve(env, None);
+        }
+        let dialog = Controller::new(env)?;
+        let listener = parent.map(|_| Controller::new(env)).transpose()?;
+        let render = prepare(dialog.signal)?;
         let call_id = self.tool_call_id.into_string();
         let expected = call_id.clone();
         let cancelled = Rc::new(Cell::new(false));
         let skip = Rc::clone(&cancelled);
+        let outcome = Rc::new(RefCell::new(None));
+        let presented = Rc::clone(&outcome);
+        let resolution_for = Rc::new(resolution_for);
+        let resolve_presented = Rc::clone(&resolution_for);
         let present: Function<String, PromiseRaw<PromptQueueResolution>> = env
-            .create_function_from_closure("presentPermissionConfirmation", move |ctx| {
+            .create_function_from_closure("presentQueuedPermission", move |ctx| {
                 let id: String = ctx.get(0)?;
                 if !is_active() || skip.get() || id != expected {
                     return PromiseRaw::resolve(ctx.env, resolution(false));
                 }
-                confirm
-                    .borrow_back(ctx.env)?
-                    .call(())?
-                    .then(|reply| Ok(resolution(reply.value)))
+                let presented = Rc::clone(&presented);
+                let resolve_presented = Rc::clone(&resolve_presented);
+                render.borrow_back(ctx.env)?.call(())?.then(move |reply| {
+                    let resolution = resolve_presented(&reply.value);
+                    presented.replace(Some(reply.value));
+                    Ok(resolution)
+                })
             })?;
         // The queue awaits the same promise through N-API's future adapter.
-        let mut value = Object::new(&env)?;
+        let mut value = Object::new(env)?;
         value.set_named_property("present", present)?;
         let present: Function<String, Promise<PromptQueueResolution>> =
             value.get_named_property("present")?;
         let (queued, handle) = queue::submit(
-            &env,
+            env,
             PromptQueueRequest {
                 version: CONTRACT_VERSION,
                 operation: "prompt_queue".into(),
-                nonce: "queued-confirmation".into(),
+                nonce: "queued-permission-review".into(),
                 tool_call_id: call_id.clone(),
                 session_id: Some(self.session_id),
             },
@@ -68,7 +107,7 @@ impl QueuedConfirmation {
         )?;
         if let (Some(parent), Some(listener)) = (parent, &listener) {
             let attach = attach_abort(
-                env,
+                *env,
                 parent,
                 listener.signal,
                 handle,
@@ -79,9 +118,9 @@ impl QueuedConfirmation {
                 cancelled.set(true);
                 let _ = dialog
                     .abort
-                    .borrow_back(&env)
+                    .borrow_back(env)
                     .and_then(|abort| abort.call(()));
-                handle.cancel(env)?;
+                handle.cancel(*env)?;
             }
         }
         value.set_named_property("queued", queued)?;
@@ -96,7 +135,11 @@ impl QueuedConfirmation {
                 abort.borrow_back(&reply.env)?.call(())?;
                 return Ok(None);
             }
-            Ok(Some(reply.value.decision))
+            Ok(outcome.take().filter(|outcome| {
+                let resolution = resolution_for(outcome);
+                reply.value.decision == resolution.decision
+                    && reply.value.steering == resolution.steering
+            }))
         })
     }
 }

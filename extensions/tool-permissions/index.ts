@@ -2526,14 +2526,31 @@ function presentRegisteredPermissionReview(
   request: NativePermissionReview,
   context: PermissionContext,
   steering: RegistrationSteering,
+  queueSignal?: AbortSignal,
 ): Promise<PermissionResult> {
-  const ctx = registeredPermissionContext(
-    { ...context, cwd: request.review.cwd },
-    request.review.toolCallId,
-    steering,
-  );
+  const ctx: PermissionContext = {
+    ...context,
+    cwd: request.review.cwd,
+    toolCallId: request.review.toolCallId,
+    // Rust binds approved steering after validating the rich review outcome.
+    recordNativeSteering: undefined,
+    discardNativeSteering: undefined,
+    trackNativePreview: steering.trackPermissionPreview,
+  };
   if (request.kind === "policy_warning") {
     const { review } = request;
+    if (queueSignal) {
+      return presentScrollablePermission(
+        pi,
+        ctx,
+        review.title,
+        review.body,
+        undefined,
+        undefined,
+        queueSignal,
+        review.toolName ? review.toolCallId : undefined,
+      );
+    }
     return askScrollablePermission(
       pi,
       ctx,
@@ -2671,8 +2688,14 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
         ),
       authorizeSubagentCall: (event, ctx) =>
         handleDeferredSubagentCall(event, ctx, pi, steering),
-      presentPermissionReview: (review, ctx) =>
-        presentRegisteredPermissionReview(pi, review, ctx, steering),
+      presentPermissionReview: (review, ctx, queueSignal) =>
+        presentRegisteredPermissionReview(
+          pi,
+          review,
+          ctx,
+          steering,
+          queueSignal,
+        ),
     } satisfies NativeRegistrationBridge),
     registrationNodeHost,
   );

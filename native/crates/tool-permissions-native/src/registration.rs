@@ -38,6 +38,7 @@ impl<'env> RegistrationBridge<'env> {
         is_active: impl Fn() -> bool + Clone + 'static,
         project: Option<ProjectConfig>,
         node: Rc<NodeHost>,
+        result_state: Arc<Mutex<ResultState>>,
     ) -> Result<()> {
         let source = self
             .bridge
@@ -51,7 +52,7 @@ impl<'env> RegistrationBridge<'env> {
         let authorization = Rc::new(ToolAuthorization {
             project,
             node,
-            tui: TuiPresenter::from_bridge(source)?,
+            tui: TuiPresenter::from_bridge(source, result_state)?,
             diff: TextDiff::from_bridge(&source)?,
             edit: EditEngine::from_bridge(&source)?,
             catalog: self.bridge.pi().tool_catalog(),
@@ -570,7 +571,7 @@ pub fn register_callbacks(
         .bridge
         .source()
         .and_then(|source| scoped_pi.project_config(&source).ok());
-    bridge.register_tool_call(active_token.clone(), project, node)?;
+    bridge.register_tool_call(active_token.clone(), project, node, result_state.clone())?;
     bridge.register_tool_result(active_token, result_state)?;
     bridge.registrations.push("session_shutdown".to_owned());
     bridge.registrations.push("command:permissions".to_owned());
