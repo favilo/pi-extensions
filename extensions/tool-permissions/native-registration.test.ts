@@ -46,6 +46,7 @@ import { nodeHost } from "./node-host.ts";
 import {
   hasNativeRegistration,
   registerNativeToolPermissionsCallbacks,
+  type NativeReviewActivation,
 } from "./native-registration-loader.ts";
 
 function withNativeRegistrationModule(source: string, run: () => void): void {
@@ -319,7 +320,7 @@ function createExportFixture(
     presentPermissionReview?: (
       request: unknown,
       context: unknown,
-      activation: unknown,
+      activation?: NativeReviewActivation,
     ) => unknown;
   } = {},
 ) {
@@ -510,6 +511,60 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   assert.equal(typeof previewIds[0], "number");
   assert.equal(previewIds[1], previewIds[0]);
 });
+
+test(
+  "Rust closes the active preview when its cancelled presenter does not settle",
+  { timeout: 5000 },
+  async (t) => {
+    let announce!: (activation: NativeReviewActivation) => void;
+    const shown = new Promise<NativeReviewActivation>((resolve) => {
+      announce = resolve;
+    });
+    let approveLate!: () => void;
+    const lateApproval = new Promise<{
+      allowed: true;
+      decision: "allow_once";
+      steering: string;
+    }>((resolve) => {
+      approveLate = () =>
+        resolve({
+          allowed: true,
+          decision: "allow_once",
+          steering: "late approval",
+        });
+    });
+    t.after(approveLate);
+    const fixture = createExportFixture(t, {
+      preview: true,
+      presentPermissionReview(_review, _context, activation) {
+        assert.ok(activation);
+        announce(activation);
+        return lateApproval;
+      },
+    });
+    const abort = new AbortController();
+    const pending = fixture.bash("printf fixture", {
+      mode: "tui",
+      hasUI: true,
+      sessionId: "cancel-active-preview",
+      signal: abort.signal,
+    });
+    const activation = await shown;
+    assert.equal(typeof activation.trackPreview?.(), "number");
+    assert.equal(activation.interaction.isOpen(), true);
+
+    abort.abort();
+    assert.deepEqual(await pending, {
+      result: { block: true, reason: "User denied bash command." },
+      delegated: false,
+    });
+    assert.equal(activation.signal.aborted, true);
+    assert.equal(activation.interaction.isOpen(), false);
+    assert.equal(activation.trackPreview?.(), null);
+    approveLate();
+    assert.equal(fixture.toolResult("bash"), undefined);
+  },
+);
 
 test("Rust binds rich-review allow steering to the matching result exactly once", async (t) => {
   const fixture = createExportFixture(t, {
