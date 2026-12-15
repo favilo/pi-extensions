@@ -71,12 +71,12 @@ pub(crate) struct PolicyWarningReview {
 }
 
 impl TuiReview {
-    fn steering_target(&self) -> Option<ToolCallId> {
+    fn tool_call_id(&self) -> Option<ToolCallId> {
         match self {
             Self::Destination(review) => ToolCallId::parse(&review.tool_call_id).ok(),
             Self::Bash(review) => ToolCallId::parse(&review.tool_call_id).ok(),
             Self::Custom(review) => ToolCallId::parse(&review.tool_call_id).ok(),
-            Self::Policy { id, warning } => warning.tool_name().map(|_| id.clone()),
+            Self::Policy { id, .. } => Some(id.clone()),
         }
     }
 
@@ -152,18 +152,18 @@ impl TuiPresenter {
         node: Rc<NodeHost>,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<PromiseRaw<'static, Option<String>>> {
-        let queue = match &review {
-            TuiReview::Policy { id, .. } => {
-                ScopedPi::session_id(&context)
-                    .ok()
-                    .map(|session_id| QueuedPrompt {
-                        session_id,
-                        tool_call_id: id.clone(),
-                    })
-            }
-            _ => None,
+        let tool_call_id = review.tool_call_id();
+        let queue = tool_call_id
+            .clone()
+            .zip(ScopedPi::session_id(&context).ok())
+            .map(|(tool_call_id, session_id)| QueuedPrompt {
+                session_id,
+                tool_call_id,
+            });
+        let steering_target = match &review {
+            TuiReview::Policy { warning, .. } if warning.tool_name().is_none() => None,
+            _ => tool_call_id,
         };
-        let steering_target = review.steering_target();
         let (review, target) = review.into_request();
         let result_state = Arc::clone(&self.result_state);
         let present = self.present_review.borrow_back(&env)?;
@@ -239,14 +239,20 @@ pub enum ReviewDecision {
 
 impl TuiOutcome {
     fn queue_resolution(&self) -> PromptQueueResolution {
-        let decision = match self.warning_outcome() {
-            WarningOutcome::AllowOnce => PromptQueueDecision::Allow,
-            _ => PromptQueueDecision::Deny,
+        let decision = if self.allowed
+            && matches!(
+                self.decision,
+                ReviewDecision::AllowOnce | ReviewDecision::AllowPattern
+            ) {
+            PromptQueueDecision::Allow
+        } else {
+            PromptQueueDecision::Deny
         };
-        PromptQueueResolution {
-            decision,
-            steering: self.steering.clone(),
-        }
+        let steering = match self.decision {
+            ReviewDecision::Cancel => None,
+            _ => self.steering.clone(),
+        };
+        PromptQueueResolution { decision, steering }
     }
 
     fn warning_outcome(&self) -> WarningOutcome {

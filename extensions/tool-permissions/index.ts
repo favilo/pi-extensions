@@ -2537,23 +2537,39 @@ function presentRegisteredPermissionReview(
     discardNativeSteering: undefined,
     trackNativePreview: steering.trackPermissionPreview,
   };
+  const present = (
+    target: ScrollablePermissionRequest,
+    title: string,
+    body: string,
+    allowPattern?: AllowPatternOption,
+    stickyHeader?: string,
+    previewText?: string,
+  ): Promise<PermissionResult> =>
+    queueSignal
+      ? presentScrollablePermission(
+          pi,
+          ctx,
+          title,
+          body,
+          allowPattern,
+          stickyHeader,
+          queueSignal,
+          target.toolCallId,
+          previewText,
+        )
+      : askScrollablePermission(
+          pi,
+          ctx,
+          target,
+          title,
+          body,
+          allowPattern,
+          stickyHeader,
+          previewText,
+        );
   if (request.kind === "policy_warning") {
     const { review } = request;
-    if (queueSignal) {
-      return presentScrollablePermission(
-        pi,
-        ctx,
-        review.title,
-        review.body,
-        undefined,
-        undefined,
-        queueSignal,
-        review.toolName ? review.toolCallId : undefined,
-      );
-    }
-    return askScrollablePermission(
-      pi,
-      ctx,
+    return present(
       {
         actor: { kind: "main" },
         toolName: review.toolName ?? "permissions",
@@ -2567,9 +2583,7 @@ function presentRegisteredPermissionReview(
   }
   if (request.kind === "custom") {
     const { review } = request;
-    return askScrollablePermission(
-      pi,
-      ctx,
+    return present(
       {
         actor: { kind: "main" },
         toolName: review.customTool,
@@ -2594,9 +2608,7 @@ function presentRegisteredPermissionReview(
   }
   if (request.kind === "bash") {
     const { review } = request;
-    return askScrollablePermission(
-      pi,
-      ctx,
+    return present(
       {
         actor: { kind: "main" },
         toolName: "bash",
@@ -2618,9 +2630,7 @@ function presentRegisteredPermissionReview(
   }
   const { review } = request;
   const toolName = review.toolName ?? "write";
-  return askScrollablePermission(
-    pi,
-    ctx,
+  return present(
     {
       actor: { kind: "main" },
       toolName,

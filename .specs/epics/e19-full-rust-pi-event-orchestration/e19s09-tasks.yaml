@@ -76,5 +76,8 @@ tasks:
       with a session identity and cancels waiting warnings without presenting
       them (RED b2f582f9). Bundled queue tests, strict Clippy, npm run check,
       permissions regressions (496 passed, 1 skipped), and both Pi TUI smokes
-      passed. Do not mark passing until the remaining non-deferred routes pass
-      parity verification.
+      passed. Path, Bash, and custom reviews with a session identity now share
+      Rust-owned activation and cancellation (RED 20f35bfd). Bundled routing
+      tests, strict Clippy, npm run check, permissions regressions (499 passed,
+      1 skipped), and both live Pi TUI smokes passed. Do not mark passing until
+      the remaining non-deferred routes pass parity verification.
