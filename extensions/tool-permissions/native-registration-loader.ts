@@ -85,6 +85,12 @@ export type NativeReviewActivation = {
   trackPreview?(): number | null;
 };
 
+/** The activated presenter reports intent; Rust verifies saves and settles the review. */
+export type NativeReviewIntent = Pick<
+  PermissionResult,
+  "decision" | "steering"
+>;
+
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
@@ -110,7 +116,7 @@ export type NativeRegistrationBridge = {
     review: NativePermissionReview,
     context: PermissionContext,
     activation?: NativeReviewActivation,
-  ): Promise<PermissionResult>;
+  ): Promise<NativeReviewIntent | PermissionResult>;
   trackPermissionPreview?(
     toolCallId: string,
     review: PromptInteraction,

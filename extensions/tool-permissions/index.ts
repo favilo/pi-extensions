@@ -79,6 +79,7 @@ import {
   type NativeRegistrationBridge,
   type NativePermissionReview,
   type NativeReviewActivation,
+  type NativeReviewIntent,
 } from "./native-registration-loader.ts";
 import { fatalNativeEngineUnavailable } from "./native-load-fatal.ts";
 import type {
@@ -2575,7 +2576,7 @@ function presentRegisteredPermissionReview(
   context: PermissionContext,
   steering: RegistrationSteering,
   activation?: NativeReviewActivation,
-): Promise<PermissionResult> {
+): Promise<NativeReviewIntent | PermissionResult> {
   const ctx: PermissionContext = {
     ...context,
     cwd: request.review.cwd,
@@ -2585,37 +2586,40 @@ function presentRegisteredPermissionReview(
     discardNativeSteering: undefined,
     trackNativePreview: steering.trackPermissionPreview,
   };
-  const present = (
+  const present = async (
     target: ScrollablePermissionRequest,
     title: string,
     body: string,
     allowPattern?: AllowPatternOption,
     stickyHeader?: string,
     previewText?: string,
-  ): Promise<PermissionResult> =>
-    activation
-      ? presentScrollablePermission(
-          pi,
-          ctx,
-          title,
-          body,
-          allowPattern,
-          stickyHeader,
-          activation.signal,
-          target.toolCallId,
-          previewText,
-          activation,
-        )
-      : askScrollablePermission(
-          pi,
-          ctx,
-          target,
-          title,
-          body,
-          allowPattern,
-          stickyHeader,
-          previewText,
-        );
+  ): Promise<NativeReviewIntent | PermissionResult> => {
+    if (!activation) {
+      return askScrollablePermission(
+        pi,
+        ctx,
+        target,
+        title,
+        body,
+        allowPattern,
+        stickyHeader,
+        previewText,
+      );
+    }
+    const { decision, steering } = await presentScrollablePermission(
+      pi,
+      ctx,
+      title,
+      body,
+      allowPattern,
+      stickyHeader,
+      activation.signal,
+      target.toolCallId,
+      previewText,
+      activation,
+    );
+    return { decision, steering };
+  };
   if (request.kind === "policy_warning") {
     const { review } = request;
     return present(

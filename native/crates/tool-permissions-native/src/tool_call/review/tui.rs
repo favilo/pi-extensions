@@ -254,13 +254,14 @@ impl TuiPresenter {
         };
         pending.then(move |reply| {
             let mut outcome = reply.value.unwrap_or(TuiOutcome {
-                allowed: false,
+                allowed: Some(false),
                 decision: ReviewDecision::Cancel,
                 steering: None,
                 pattern: None,
                 scope: None,
             });
             if let Some(interaction) = interaction {
+                outcome.allowed = Some(outcome.requested_allow());
                 let saved = interaction.take_saved_approval();
                 if matches!(outcome.decision, ReviewDecision::AllowPattern) {
                     // The registered presenter reports intent, not what was saved.
@@ -297,7 +298,8 @@ impl TuiPresenter {
 
 #[napi(object)]
 pub(crate) struct TuiOutcome {
-    pub allowed: bool,
+    // Only the compatibility route requires the legacy flag.
+    pub allowed: Option<bool>,
     pub decision: ReviewDecision,
     pub steering: Option<String>,
     pub pattern: Option<String>,
@@ -313,13 +315,20 @@ pub enum ReviewDecision {
 }
 
 impl TuiOutcome {
+    fn requested_allow(&self) -> bool {
+        self.allowed.unwrap_or(matches!(
+            self.decision,
+            ReviewDecision::AllowOnce | ReviewDecision::AllowPattern
+        ))
+    }
+
     fn queue_resolution(&self, saved_approval: bool) -> PromptQueueResolution {
         let approved = match self.decision {
             ReviewDecision::AllowOnce => true,
             ReviewDecision::AllowPattern => saved_approval,
             ReviewDecision::Deny | ReviewDecision::Cancel => false,
         };
-        let decision = if self.allowed && approved {
+        let decision = if self.requested_allow() && approved {
             PromptQueueDecision::Allow
         } else {
             PromptQueueDecision::Deny
@@ -333,8 +342,8 @@ impl TuiOutcome {
 
     fn warning_outcome(&self) -> WarningOutcome {
         match (self.allowed, &self.decision, &self.pattern, self.scope) {
-            (true, ReviewDecision::AllowOnce, None, None) => WarningOutcome::AllowOnce,
-            (false, ReviewDecision::Cancel, None, None) => WarningOutcome::Cancel,
+            (Some(true), ReviewDecision::AllowOnce, None, None) => WarningOutcome::AllowOnce,
+            (Some(false), ReviewDecision::Cancel, None, None) => WarningOutcome::Cancel,
             _ => WarningOutcome::Deny,
         }
     }
@@ -352,14 +361,14 @@ impl TuiOutcome {
             self.pattern.as_ref(),
             self.scope,
         ) {
-            (true, ReviewDecision::AllowOnce, None, None) => (true, "allow_once"),
-            (true, ReviewDecision::AllowPattern, Some(_), Some(_))
+            (Some(true), ReviewDecision::AllowOnce, None, None) => (true, "allow_once"),
+            (Some(true), ReviewDecision::AllowPattern, Some(_), Some(_))
                 if subject.allows_rule_save() =>
             {
                 (true, "allow_pattern")
             }
-            (false, ReviewDecision::Deny, None, None) => (false, "deny"),
-            (false, ReviewDecision::Cancel, None, None) => (false, "cancel"),
+            (Some(false), ReviewDecision::Deny, None, None) => (false, "deny"),
+            (Some(false), ReviewDecision::Cancel, None, None) => (false, "cancel"),
             _ => {
                 return Some(format!(
                     "Could not verify {} permission review.",
