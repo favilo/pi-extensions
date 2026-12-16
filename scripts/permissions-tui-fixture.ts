@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import toolPermissions from "../extensions/tool-permissions/index.ts";
 
 type Stream = ReturnType<NonNullable<ProviderConfig["streamSimple"]>>;
+type DoneEvent = Extract<Parameters<Stream["push"]>[0], { type: "done" }>;
 // Resolve from the actual running CLI, not the checkout's bundled version.
 const resolveFrom = import.meta.resolve as (
   specifier: string,
@@ -29,7 +30,9 @@ const SMOKE_HELP = [
   'fixture-tool write {"path":"write-demo.txt","content":"first line\\nsecond line\\n"}',
   'fixture-tool edit {"path":"edit-demo.txt","edits":[{"oldText":"before edit","newText":"first line\\nsecond line"}]}',
   'fixture-tool bash {"command":"printf first\\nprintf second","background":true}',
+  "fixture-queued-bash",
   "```",
+  "`fixture-queued-bash` shows both Bash calls before you answer the first prompt.",
   "Ctrl+Y allows a pending review once; Ctrl+D denies it. Type `help` to see these examples again.",
 ].join("\n");
 
@@ -90,6 +93,45 @@ function registerPermissionSmokeTools(pi: ExtensionAPI) {
       return { consume: true };
     });
   });
+}
+
+function streamQueuedBash(stream: Stream, message: DoneEvent["message"]): void {
+  stream.push({ type: "start", partial: { ...message, content: [] } });
+  for (const [contentIndex, block] of message.content.entries()) {
+    const partial = {
+      ...message,
+      content: message.content.slice(0, contentIndex + 1),
+    };
+    if (block.type === "text") {
+      stream.push({ type: "text_start", contentIndex, partial });
+      stream.push({
+        type: "text_delta",
+        contentIndex,
+        delta: block.text,
+        partial,
+      });
+      stream.push({
+        type: "text_end",
+        contentIndex,
+        content: block.text,
+        partial,
+      });
+    } else if (block.type === "toolCall") {
+      stream.push({ type: "toolcall_start", contentIndex, partial });
+      stream.push({
+        type: "toolcall_delta",
+        contentIndex,
+        delta: JSON.stringify(block.arguments),
+        partial,
+      });
+      stream.push({
+        type: "toolcall_end",
+        contentIndex,
+        toolCall: block,
+        partial,
+      });
+    }
+  }
 }
 
 export default function fixture(pi: ExtensionAPI) {
@@ -164,7 +206,7 @@ export default function fixture(pi: ExtensionAPI) {
               block.type === "text" && block.text.includes(`${marker}_CONTENT`),
           ),
         );
-      stream.push({
+      const completion: DoneEvent = {
         type: "done",
         reason,
         message: {
@@ -258,7 +300,9 @@ export default function fixture(pi: ExtensionAPI) {
           stopReason: reason,
           timestamp: Date.now(),
         },
-      });
+      };
+      if (queuedBash && review) streamQueuedBash(stream, completion.message);
+      stream.push(completion);
       return stream;
     },
   });
