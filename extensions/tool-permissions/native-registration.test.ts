@@ -607,6 +607,108 @@ test("Rust saves only the prepared subcommands of an activated Bash review", asy
   assert.doesNotMatch(file, /printf (substitute|unused)/);
 });
 
+test("Rust quick-saves the exact rule of the registered path review", async (t) => {
+  const fixture = createExportFixture(t, {
+    presentPermissionReview(_review, _context, activation) {
+      assert.ok(activation);
+      const saved = activation.interaction.persistRule(
+        "review",
+        {
+          cwd: fixture.root,
+          tool: "bash",
+          scope: "user",
+          ruleJson: '{"command":"^printf substitute$"}',
+        },
+        nodeHost,
+        {
+          agentDir: () => fixture.root,
+          configDirName: ".pi",
+          trustEntry: () => null,
+        },
+      );
+      assert.equal(saved.outcome, "allow_current");
+      return Promise.resolve({ allowed: true, decision: "allow_once" });
+    },
+  });
+  const path = join(fixture.root, "external.txt");
+  writeFileSync(path, "fixture");
+  const review = await fixture.readPath(path, undefined, {
+    mode: "tui",
+    hasUI: true,
+    sessionId: "bound-quick-save",
+  });
+  assert.equal(review.result, undefined);
+  assert.equal(review.delegated, false);
+  const saved = parsePermissions(
+    readFileSync(join(fixture.root, "permissions.toml"), "utf8"),
+  );
+  assert.equal(permissionDecision(saved.read, { path: review.path }), "allow");
+  assert.equal(
+    permissionDecision(saved.read, { path: `${review.path}.other` }),
+    "ask",
+  );
+  assert.equal(
+    permissionDecision(saved.bash, { command: "printf substitute" }),
+    "ask",
+  );
+});
+
+test("Rust requires a nonempty edited rule for a registered custom review", async (t) => {
+  const tool = "mcp__fixture__lookup";
+  const saveOutcomes: string[] = [];
+  const fixture = createExportFixture(t, {
+    registeredTools: [tool],
+    presentPermissionReview(_review, _context, activation) {
+      assert.ok(activation);
+      const project = {
+        agentDir: () => fixture.root,
+        configDirName: ".pi",
+        trustEntry: () => null,
+      };
+      const request = { cwd: fixture.root, tool, scope: "user" } as const;
+      saveOutcomes.push(
+        activation.interaction.persistRule(
+          "review",
+          { ...request, ruleJson: "{}" },
+          nodeHost,
+          project,
+        ).outcome,
+      );
+      assert.equal(activation.interaction.beginRuleEdit(), true);
+      for (const ruleJson of [
+        "{}",
+        '{"query":"(?!)"}',
+        '{"query":"^fixture$"}',
+      ]) {
+        saveOutcomes.push(
+          activation.interaction.persistRule(
+            "edited",
+            { ...request, ruleJson },
+            nodeHost,
+            project,
+          ).outcome,
+        );
+      }
+      activation.interaction.endRuleEdit();
+      return Promise.resolve({ allowed: false, decision: "deny" });
+    },
+  });
+  await fixture.callTool(
+    tool,
+    { query: "fixture" },
+    { mode: "tui", hasUI: true, sessionId: "bound-custom-save" },
+  );
+  assert.deepEqual(saveOutcomes, [
+    "inactive",
+    "failed",
+    "failed",
+    "allow_current",
+  ]);
+  const file = readFileSync(join(fixture.root, "permissions.toml"), "utf8");
+  assert.equal(file.match(/\[\[permissions\..*\.allow\]\]/g)?.length, 1);
+  assert.match(file, /query = "\^fixture\$"/);
+});
+
 test("Rust binds rich-review allow steering to the matching result exactly once", async (t) => {
   const fixture = createExportFixture(t, {
     presentPermissionReview() {
