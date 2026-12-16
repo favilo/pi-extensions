@@ -627,7 +627,7 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
         },
       );
       assert.equal(saved.outcome, "allow_current");
-      return Promise.resolve({ allowed: true, decision: "allow_once" });
+      return Promise.resolve({ allowed: true, decision: "allow_pattern" });
     },
   });
   const path = join(fixture.root, "external.txt");
@@ -643,6 +643,10 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
     readFileSync(join(fixture.root, "permissions.toml"), "utf8"),
   );
   assert.equal(permissionDecision(saved.read, { path: review.path }), "allow");
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "allow_pattern");
+  assert.equal(audit.scope, "user");
+  assert.deepEqual(JSON.parse(String(audit.pattern)), saved.read.allow[0]);
   assert.equal(
     permissionDecision(saved.read, { path: `${review.path}.other` }),
     "ask",
