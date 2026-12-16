@@ -30,13 +30,13 @@ pub enum ReviewRequest {
     Custom { review: CustomReview },
 }
 impl ReviewRequest {
-    fn interaction(&self) -> Result<PromptInteraction> {
-        let subcommands = match self {
-            Self::Bash { review } => u32::try_from(review.subcommands.len())
-                .map_err(|error| napi::Error::from_reason(error.to_string()))?,
-            _ => 0,
-        };
-        Ok(PromptInteraction::new(subcommands))
+    fn interaction(&self) -> PromptInteraction {
+        match self {
+            Self::Bash { review } => {
+                PromptInteraction::for_bash(review.cwd.clone(), review.subcommands.clone())
+            }
+            _ => PromptInteraction::default(),
+        }
     }
 }
 
@@ -202,7 +202,7 @@ impl TuiPresenter {
         let result_state = Arc::clone(&self.result_state);
         let present = self.present_review.borrow_back(&env)?;
         let pending = if let Some(queue) = queue {
-            let interaction = review.interaction()?;
+            let interaction = review.interaction();
             queue
                 .present(
                     &env,

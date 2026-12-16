@@ -86,5 +86,9 @@ tasks:
       interaction after native queue settlement, even if an aborted presenter
       does not finish (RED 29f777f3). Seven bundled review tests, strict Clippy,
       npm run check:ci, the full suite (46 Rust and 501 TypeScript passed,
-      1 skipped), and both live Pi TUI smokes passed. Do not mark passing until
-      the remaining non-deferred routes pass parity verification.
+      1 skipped), and both live Pi TUI smokes passed. Registered Bash subcommand
+      saves now use the native review's cwd and command list instead of data from
+      the presenter (RED 7573c955). Bundled tests, strict Clippy, npm run check:ci,
+      the full suite (46 Rust and 502 TypeScript passed, 1 skipped), and both
+      live Pi TUI smokes passed. Do not mark passing until the remaining
+      non-deferred routes pass parity verification.

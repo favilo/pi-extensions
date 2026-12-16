@@ -68,9 +68,9 @@ pub enum RuleSaveOutcome {
 
 #[napi(object)]
 pub struct PromptRuleSaveRequest {
-    pub cwd: String,
+    pub cwd: Option<String>,
     pub scope: PolicyScope,
-    pub tool: String,
+    pub tool: Option<String>,
     pub rule_json: Option<String>,
     pub subcommands: Option<Vec<String>>,
 }
@@ -113,6 +113,23 @@ impl PreviewReview {
 }
 
 impl PromptInteraction {
+    pub(crate) fn for_bash(cwd: String, commands: Vec<String>) -> Self {
+        Self::with_subcommands(commands.len(), Some(PreparedSubcommands { cwd, commands }))
+    }
+
+    fn with_subcommands(count: usize, prepared: Option<PreparedSubcommands>) -> Self {
+        Self {
+            state: Arc::new(PromptState {
+                prepared_subcommands: prepared,
+                subcommands: Mutex::new(SubcommandSelection {
+                    open: false,
+                    selected: vec![true; count],
+                }),
+                ..PromptState::default()
+            }),
+        }
+    }
+
     pub(crate) fn preview_review(&self) -> PreviewReview {
         PreviewReview(Arc::downgrade(&self.state))
     }
@@ -125,6 +142,12 @@ struct PromptState {
     preview_collapsed: AtomicBool,
     rule_editor_open: AtomicBool,
     subcommands: Mutex<SubcommandSelection>,
+    prepared_subcommands: Option<PreparedSubcommands>,
+}
+
+struct PreparedSubcommands {
+    cwd: String,
+    commands: Vec<String>,
 }
 
 #[derive(Default)]
@@ -137,15 +160,7 @@ struct SubcommandSelection {
 impl PromptInteraction {
     #[napi(constructor)]
     pub fn new(subcommand_count: u32) -> Self {
-        Self {
-            state: Arc::new(PromptState {
-                subcommands: Mutex::new(SubcommandSelection {
-                    open: false,
-                    selected: vec![true; subcommand_count as usize],
-                }),
-                ..PromptState::default()
-            }),
-        }
+        Self::with_subcommands(subcommand_count as usize, None)
     }
 
     /// Claim the terminal for one rule editor while this prompt is in review.
@@ -191,24 +206,36 @@ impl PromptInteraction {
             };
         }
         let outcome = self.complete_rule_save(intent, || {
+            let prepared = match intent {
+                RuleSaveIntent::Subcommands => self.state.prepared_subcommands.as_ref(),
+                _ => None,
+            };
+            let cwd = prepared
+                .map(|review| review.cwd.as_str())
+                .or(request.cwd.as_deref())
+                .ok_or(Failed)?;
+            let subcommands = prepared
+                .map(|review| review.commands.as_slice())
+                .or(request.subcommands.as_deref());
             let host = NodeHost::from_host(&node_host).map_err(|_| Failed)?;
             let project = ProjectConfig::from_host(&project_config).map_err(|_| Failed)?;
             let fs = host.file_system();
-            let path = request
-                .scope
-                .resolve(env, fs, &project, &request.cwd)
-                .map_err(|error| match error {
-                    TargetError::Untrusted => Untrusted,
-                    TargetError::Host(_) => Failed,
-                })?;
+            let path =
+                request
+                    .scope
+                    .resolve(env, fs, &project, cwd)
+                    .map_err(|error| match error {
+                        TargetError::Untrusted => Untrusted,
+                        TargetError::Host(_) => Failed,
+                    })?;
             destination = Some(path.clone());
             let rules = self
-                .rules_to_persist(intent, request.rule_json, request.subcommands.as_deref())
+                .rules_to_persist(intent, request.rule_json, subcommands)
                 .ok_or(Failed)?;
             let tool = if matches!(intent, RuleSaveIntent::Subcommands) {
                 "bash".to_owned()
             } else {
-                policy::permission_key_for_tool(&request.tool)
+                policy::permission_key_for_tool(request.tool.as_deref().ok_or(Failed)?)
             };
             for rule in rules {
                 if !self.can_save_rule(intent) {

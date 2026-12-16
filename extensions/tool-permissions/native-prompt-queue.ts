@@ -157,7 +157,13 @@ export type PromptInteraction = {
   beginRuleEdit(): boolean;
   endRuleEdit(): void;
   persistRule(
-    intent: RuleSaveIntent,
+    intent: "subcommands",
+    request: PromptRuleSaveRequest | Pick<PromptRuleSaveRequest, "scope">,
+    host: NativeNodeHost,
+    project: NativeProjectConfig,
+  ): PromptRuleSaveResult;
+  persistRule(
+    intent: Exclude<RuleSaveIntent, "subcommands">,
     request: PromptRuleSaveRequest,
     host: NativeNodeHost,
     project: NativeProjectConfig,

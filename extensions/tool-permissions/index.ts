@@ -1006,12 +1006,14 @@ async function presentScrollablePermission(
           if (signal.aborted) return;
           const { outcome, destination, count } = interaction.persistRule(
             "subcommands",
-            {
-              cwd: ctx.cwd,
-              scope,
-              tool: "bash",
-              subcommands: subcommandsToSave,
-            },
+            activation
+              ? { scope }
+              : {
+                  cwd: ctx.cwd,
+                  scope,
+                  tool: "bash",
+                  subcommands: subcommandsToSave,
+                },
             nodeHost,
             piProjectConfig,
           );
