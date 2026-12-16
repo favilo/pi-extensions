@@ -95,6 +95,7 @@ review_then_deny() {
 }
 
 wait_for 'Rust native registration active.'
+wait_for --stable
 if [[ ${PERMISSIONS_QUEUED_BASH_ONLY:-0} == 1 ]]; then
   submit 'fixture-queued-bash'
   wait_for 'Allow bash command?'
@@ -144,26 +145,35 @@ if [[ ${PERMISSIONS_LONG_BASH_ONLY:-0} == 1 ]]; then
   wait_for 'Allow bash command?'
   wait_for --stable
   long_screen=$(active_screen)
-  if [[ $long_screen != *'Awaiting permission'* || $long_screen != *LONG_REVIEW_01* ||
-        $long_screen == *LONG_REVIEW_48* || $long_screen != *'Ctrl+Y allow once'* ]]; then
-    printf 'A long review must start on a bounded first page with approval controls visible:\n%s\n' "$long_screen" >&2
-    exit 1
-  fi
-  for _ in {1..8}; do
-    press PageDown
-  done
-  wait_for 'LONG_REVIEW_48'
-  long_screen=$(active_screen)
   long_prompt=${long_screen##*'Allow bash command?'}
-  if [[ $long_prompt == *LONG_REVIEW_48* || $long_prompt != *'Ctrl+Y allow once'* ]]; then
-    printf 'Paging the tool card must not scroll away or fill the approval panel:\n%s\n' "$long_screen" >&2
+  if [[ $long_screen != *LONG_REVIEW_48* || $long_prompt == *LONG_REVIEW_* ||
+        $long_prompt != *'Ctrl+Y allow once'* ]]; then
+    printf 'The long card must show its end above a compact approval panel:\n%s\n' "$long_screen" >&2
     exit 1
   fi
-  press PageUp
+  if (( ${PERMISSIONS_SMOKE_ROWS:-68} >= 75 )); then
+    if [[ $long_screen != *LONG_REVIEW_01* || $long_screen != *'Active review — Awaiting permission'* ]]; then
+      printf 'With room to display it, the card must show the complete command and its heading:\n%s\n' "$long_screen" >&2
+      exit 1
+    fi
+  else
+    # These are Pi's fullscreen transcript scroll keys, not review input.
+    press PageUp
+    wait_for 'LONG_REVIEW_12'
+    wait_for 'Ctrl+Y allow once'
+    press PageDown
+    wait_for 'LONG_REVIEW_48'
+  fi
+  press Ctrl+O
+  wait_for '48 lines'
+  wait_for 'Active review — Awaiting permission'
   wait_for --gone 'LONG_REVIEW_48'
+  press Ctrl+O
+  wait_for 'LONG_REVIEW_48'
   press Ctrl+D
-  wait_for --gone 'Awaiting permission'
-  printf '%s\n' 'The complete long Bash command is pageable without hiding its approval controls.'
+  wait_for --gone 'Allow bash command?'
+  wait_for --gone 'Active review — Awaiting permission'
+  printf '%s\n' 'The complete long Bash card uses normal transcript scrolling and keeps the approval panel compact.'
   exit 0
 fi
 review_then_deny \
@@ -304,6 +314,7 @@ press Ctrl+O
 assert_one_copy BG_HEAD BG_MIDDLE BG_TAIL
 press Ctrl+Y
 wait_for --gone 'Allow bash command?'
+wait_for --gone 'Active review — Awaiting permission'
 wait_for --stable
 test -s "$scratch/project/background-proof.txt"
 printf '%s\n' 'Active write, edit, foreground Bash, and background Bash show one complete preview.'

@@ -219,6 +219,7 @@ type PermissionPreview = {
   toolCallId: string;
   reviewId: number;
   callReference?: string;
+  pinned?: boolean;
 };
 
 type PermissionPreviewPublisher = {
@@ -898,34 +899,36 @@ async function presentScrollablePermission(
   const interaction =
     activation?.interaction ??
     createPromptInteraction(subcommandsToSave.length);
-  // The command must accompany the approval keys, regardless of where Pi
-  // has rendered earlier Bash cards or how the terminal has scrolled.
-  const bashInPrompt =
+  function trackPreview(): number | null {
+    if (!toolCallId || typeof pi.appendEntry !== "function") return null;
+    if (activation) return activation.trackPreview?.() ?? null;
+    if (ctx.trackNativePreview)
+      return ctx.trackNativePreview(toolCallId, interaction);
+    const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
+    return sessionId
+      ? interaction.trackPreviewInSession(sessionId, toolCallId)
+      : null;
+  }
+
+  // Place Bash's live review after the streamed tool cards, in the scrollable
+  // transcript rather than inside the approval editor or a fixed widget.
+  const pinBash =
     allowPattern?.toolName === "bash" && previewText !== undefined;
+  let reviewId = pinBash ? trackPreview() : null;
+  const pinned = pinBash && typeof reviewId === "number";
   const restoreToolCard =
     toolCallId &&
-    (bashInPrompt || (ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded))
+    (pinned || (ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded))
       ? putPermissionPreviewInToolCard(
           toolCallId,
-          bashInPrompt
-            ? { kind: "prompt" }
+          pinned
+            ? { kind: "pinned" }
             : { kind: "card", text: previewText ?? body },
         )
       : undefined;
-  const usesPiExpansion = bashInPrompt || restoreToolCard !== undefined;
+  const usesPiExpansion = !pinned && restoreToolCard !== undefined;
   if (usesPiExpansion) ctx.ui.setToolsExpanded?.(true);
-  let reviewId: number | null = null;
-  if (!usesPiExpansion && toolCallId && typeof pi.appendEntry === "function") {
-    if (activation) {
-      reviewId = activation.trackPreview?.() ?? null;
-    } else if (ctx.trackNativePreview) {
-      reviewId = ctx.trackNativePreview(toolCallId, interaction);
-    } else {
-      const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
-      if (sessionId)
-        reviewId = interaction.trackPreviewInSession(sessionId, toolCallId);
-    }
-  }
+  if (!pinBash && !restoreToolCard) reviewId = trackPreview();
   const publishedPreview = typeof reviewId === "number";
   let detachAbortListener: (() => void) | undefined;
   const present = () =>
@@ -991,9 +994,7 @@ async function presentScrollablePermission(
             stickyHeader,
             canSave: Boolean(allowPattern && !allowPattern.editOnly),
             editOnly: allowPattern?.editOnly,
-            publishedPreview:
-              publishedPreview ||
-              (!bashInPrompt && restoreToolCard !== undefined),
+            publishedPreview: publishedPreview || restoreToolCard !== undefined,
             subcommands: subcommandsToSave,
           },
           {
@@ -1006,16 +1007,6 @@ async function presentScrollablePermission(
                 theme.fg("muted", "… "),
               ),
             body: (width) => {
-              if (bashInPrompt && ctx.ui.getToolsExpanded?.() === false) {
-                return wrapWithContinuation(
-                  theme.fg(
-                    "muted",
-                    `${previewText.split("\n").length} lines — Ctrl+O to expand`,
-                  ),
-                  width,
-                  theme.fg("muted", "… "),
-                );
-              }
               const continuationPrefix = theme.fg("muted", "… ");
               return rawLines.flatMap((line) =>
                 wrapWithContinuation(line, width, continuationPrefix),
@@ -1226,6 +1217,7 @@ async function presentScrollablePermission(
         callReference,
         toolCallId,
         reviewId,
+        pinned,
       });
     }
     return await present();

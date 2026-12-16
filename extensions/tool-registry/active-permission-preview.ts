@@ -15,7 +15,7 @@ const releaseCard = new FinalizationRegistry<{
 });
 
 type PermissionPreviewPlacement =
-  { kind: "card"; text: string } | { kind: "prompt" };
+  { kind: "card"; text: string } | { kind: "pinned" };
 
 export function permissionCallReference(toolCallId: string): string {
   return `Tool call: ${JSON.stringify(toolCallId)}`;
@@ -40,11 +40,7 @@ class PendingToolCard implements Component {
       component:
         placement.kind === "card"
           ? this.renderPreview(placement.text, this.normal)
-          : new Text(
-              "Bash command shown in the active permission prompt.",
-              0,
-              0,
-            ),
+          : new Text("Bash command moved to the active review below.", 0, 0),
     };
     this.#preview = preview;
     return () => {

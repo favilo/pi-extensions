@@ -96,3 +96,14 @@ tasks:
       the full suite (46 Rust and 504 TypeScript passed, 1 skipped), and both
       live Pi TUI smokes passed. Do not mark passing until the remaining
       non-deferred routes pass parity verification.
+  - id: 4
+    description: Create GLOSSARY.md with the permission review vocabulary.
+    verify: test -f GLOSSARY.md
+    risk: P2
+    security: low
+    status: todo
+    evidence: >-
+      Define tool call card (the normal transcript item), active review (the
+      temporary highlighted card for the pending call), and approval prompt
+      (the separate controls for the decision). Keep implementation choices in
+      the story, not in the glossary.

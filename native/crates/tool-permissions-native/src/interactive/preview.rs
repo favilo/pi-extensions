@@ -140,6 +140,7 @@ struct Preview {
     body: String,
     sticky_header: Option<String>,
     call_reference: Option<String>,
+    pinned: bool,
     review_id: Option<u32>,
     tool_call_id: Option<ToolCallId>,
     line_count: u32,
@@ -155,6 +156,7 @@ impl Preview {
             body,
             sticky_header: data.get_named_property("stickyHeader").ok(),
             call_reference: data.get_named_property("callReference").ok(),
+            pinned: data.get_named_property("pinned").unwrap_or(false),
             review_id: data.get_named_property("reviewId").ok(),
             tool_call_id: data
                 .get_named_property::<String>("toolCallId")
@@ -191,6 +193,19 @@ impl Preview {
         let text = match &self.call_reference {
             Some(reference) => format!("{reference}\n{text}"),
             None => text,
+        };
+        let text = if self.pinned {
+            let heading = theme
+                .bold
+                .borrow_back(&env)?
+                .call("◆ Active review — Awaiting permission".to_owned())?;
+            let heading = theme
+                .color
+                .borrow_back(&env)?
+                .call(FnArgs::from(("accent".to_owned(), heading)))?;
+            format!("{heading}\n{text}")
+        } else {
+            text
         };
         text_renderer.draw(&env, text, width)
     }
