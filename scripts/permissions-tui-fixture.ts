@@ -52,10 +52,14 @@ function registerPermissionSmokeTools(pi: ExtensionAPI) {
   pi.registerTool({
     name: "permission_smoke_custom",
     label: "Permission smoke custom tool",
-    description: "Return a fixed result for the custom permission rule smoke test.",
+    description:
+      "Return a fixed result for the custom permission rule smoke test.",
     parameters: Type.Object({ query: Type.String() }),
     async execute() {
-      return { content: [{ type: "text", text: "CUSTOM_SMOKE_EXECUTED" }], details: {} };
+      return {
+        content: [{ type: "text", text: "CUSTOM_SMOKE_EXECUTED" }],
+        details: {},
+      };
     },
   });
   pi.registerTool({
@@ -130,7 +134,9 @@ export default function fixture(pi: ExtensionAPI) {
               .map((block) => (block.type === "text" ? block.text : ""))
               .join("\n");
       const requestedTool = requestedFixtureTool(userText);
-      const review = userTurn && (!manual || requestedTool !== undefined);
+      const queuedBash = userText.trim() === "fixture-queued-bash";
+      const review =
+        userTurn && (!manual || requestedTool !== undefined || queuedBash);
       const exportContext = userText.includes("context export");
       const readPath = userText.includes("warning read")
         ? "warning-read.txt"
@@ -178,6 +184,12 @@ export default function fixture(pi: ExtensionAPI) {
                         : "bash"),
                   arguments:
                     requestedTool?.arguments ??
+                    (queuedBash
+                      ? {
+                          command:
+                            "printf QUEUE_FIRST_HEAD\nprintf QUEUE_FIRST_TAIL",
+                        }
+                      : undefined) ??
                     (readPath
                       ? { path: readPath }
                       : exportContext
@@ -197,6 +209,19 @@ export default function fixture(pi: ExtensionAPI) {
                             ].join("\n"),
                           }),
                 },
+                ...(queuedBash
+                  ? [
+                      {
+                        type: "toolCall" as const,
+                        id: `smoke-${context.messages.length}-second`,
+                        name: "bash",
+                        arguments: {
+                          command:
+                            "printf QUEUE_SECOND_HEAD\nprintf QUEUE_SECOND_TAIL",
+                        },
+                      },
+                    ]
+                  : []),
               ]
             : [
                 {

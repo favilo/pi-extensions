@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root=$(pwd)
+pi_bin=$(command -v pi)
 scratch=$(mktemp -d)
 source "$root/scripts/lib/agent-tui.sh"
 TUI_WAIT_MS=10000
@@ -39,7 +40,8 @@ tui_start --rows 68 --cwd "$scratch/project" \
   --env "VISUAL=$editor" \
   --env PI_OFFLINE=1 --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
   --env PI_TOOL_PERMISSIONS_NATIVE_DISABLE=0 \
-  node -- --experimental-import-meta-resolve "$root/node_modules/.bin/pi" \
+  --env "NODE_OPTIONS=${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-import-meta-resolve" \
+  "$pi_bin" -- \
   --no-session --no-extensions --no-skills --no-prompt-templates --no-themes \
   --model permissions-smoke/fixture \
   -e "$root/extensions/built-in-tool-renderer/index.ts" \
@@ -83,6 +85,33 @@ review_then_deny() {
 }
 
 wait_for 'Rust native registration active.'
+if [[ ${PERMISSIONS_QUEUED_BASH_ONLY:-0} == 1 ]]; then
+  submit 'fixture-queued-bash'
+  wait_for 'Allow bash command?'
+  wait_for --stable
+  first_screen=$(active_screen)
+  press Ctrl+D
+  wait_for 'QUEUE_SECOND_TAIL'
+  wait_for --stable
+  second_screen=$(active_screen)
+  if [[ $second_screen != *QUEUE_FIRST_HEAD* || $second_screen != *QUEUE_SECOND_HEAD* ||
+        $second_screen != *'Allow bash command?'* ]]; then
+    printf 'Expected both Bash cards and a pending second approval in one frame:\n%s\n' "$second_screen" >&2
+    exit 1
+  fi
+  first_prompt=${first_screen##*'Allow bash command?'}
+  second_prompt=${second_screen##*'Allow bash command?'}
+  if [[ $first_prompt != *QUEUE_FIRST_TAIL* || $first_prompt == *QUEUE_SECOND_TAIL* ||
+        $second_prompt != *QUEUE_SECOND_TAIL* || $second_prompt == *QUEUE_FIRST_TAIL* ]]; then
+    printf 'Both calls are visible, but the second prompt does not identify its command:\n%s\n' "$second_screen" >&2
+    exit 1
+  fi
+  assert_one_copy QUEUE_SECOND_TAIL
+  press Ctrl+D
+  wait_for --gone 'Allow bash command?'
+  printf '%s\n' 'Queued Bash previews stay with their permission controls.'
+  exit 0
+fi
 review_then_deny \
   'fixture-tool write {"path":"review-write.txt","content":"WRITE_HEAD\nWRITE_TAIL\n"}' \
   'Allow write to' WRITE_HEAD WRITE_TAIL

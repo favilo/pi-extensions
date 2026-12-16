@@ -4,6 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 command -v agent-tui >/dev/null
 command -v jq >/dev/null
+pi_bin=$(command -v pi)
 scratch=$(mktemp -d)
 source "$root/scripts/lib/agent-tui.sh"
 
@@ -28,7 +29,8 @@ tui_start --rows 60 --cwd "$scratch/project" \
   --env PI_OFFLINE=1 --env "VISUAL=$scratch/editor" \
   --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
   --env PI_TOOL_PERMISSIONS_NATIVE_DISABLE=0 \
-  node -- --experimental-import-meta-resolve "$root/node_modules/.bin/pi" \
+  --env "NODE_OPTIONS=${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-import-meta-resolve" \
+  "$pi_bin" -- \
   --no-session --no-extensions --no-skills \
   --no-prompt-templates --no-themes --model permissions-smoke/fixture \
   -e "$root/scripts/permissions-tui-fixture.ts"
