@@ -31,6 +31,7 @@ const SMOKE_HELP = [
   'fixture-tool edit {"path":"edit-demo.txt","edits":[{"oldText":"before edit","newText":"first line\\nsecond line"}]}',
   'fixture-tool bash {"command":"printf first\\nprintf second","background":true}',
   "fixture-queued-bash",
+  "fixture-long-bash-review",
   "```",
   "`fixture-queued-bash` shows both Bash calls before you answer the first prompt.",
   "Ctrl+Y allows a pending review once; Ctrl+D denies it. Type `help` to see these examples again.",
@@ -177,8 +178,10 @@ export default function fixture(pi: ExtensionAPI) {
               .join("\n");
       const requestedTool = requestedFixtureTool(userText);
       const queuedBash = userText.trim() === "fixture-queued-bash";
+      const longBash = userText.trim() === "fixture-long-bash-review";
       const review =
-        userTurn && (!manual || requestedTool !== undefined || queuedBash);
+        userTurn &&
+        (!manual || requestedTool !== undefined || queuedBash || longBash);
       const exportContext = userText.includes("context export");
       const readPath = userText.includes("warning read")
         ? "warning-read.txt"
@@ -230,6 +233,15 @@ export default function fixture(pi: ExtensionAPI) {
                       ? {
                           command:
                             "printf QUEUE_FIRST_HEAD\nprintf QUEUE_FIRST_TAIL",
+                        }
+                      : undefined) ??
+                    (longBash
+                      ? {
+                          command: Array.from(
+                            { length: 48 },
+                            (_, index) =>
+                              `printf LONG_REVIEW_${String(index + 1).padStart(2, "0")}`,
+                          ).join("\n"),
                         }
                       : undefined) ??
                     (readPath

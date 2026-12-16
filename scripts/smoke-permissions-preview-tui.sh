@@ -102,11 +102,14 @@ if [[ ${PERMISSIONS_QUEUED_BASH_ONLY:-0} == 1 ]]; then
   wait_for --stable
   first_screen=$(active_screen)
   first_prompt=${first_screen##*'Allow bash command?'}
-  if [[ $first_screen != *QUEUE_FIRST_HEAD* || $first_screen != *QUEUE_SECOND_HEAD* ||
-        $first_screen == *'User denied bash command.'* || $first_prompt != *QUEUE_FIRST_TAIL* ||
+  first_pin=${first_screen##*'Awaiting permission'}
+  first_pin=${first_pin%%'Allow bash command?'*}
+  if [[ $first_screen != *QUEUE_SECOND_HEAD* || $first_screen == *'User denied bash command.'* ||
+        $first_screen != *'Awaiting permission'* || $first_pin != *QUEUE_FIRST_TAIL* ||
+        $first_pin == *QUEUE_SECOND_TAIL* || $first_prompt == *QUEUE_FIRST_TAIL* ||
         $first_prompt == *QUEUE_SECOND_TAIL* ||
         ! $first_prompt =~ Tool\ call:\ \"smoke-[0-9]+\" ]]; then
-    printf 'Expected both tool calls before any decision and the first command in its own prompt:\n%s\n' "$first_screen" >&2
+    printf 'The active first command must be pinned separately above its approval controls:\n%s\n' "$first_screen" >&2
     exit 1
   fi
   printf 'Both calls, before any approval or denial:\n%s\n' "$first_screen"
@@ -120,7 +123,10 @@ if [[ ${PERMISSIONS_QUEUED_BASH_ONLY:-0} == 1 ]]; then
     exit 1
   fi
   second_prompt=${second_screen##*'Allow bash command?'}
-  if [[ $second_prompt != *QUEUE_SECOND_TAIL* || $second_prompt == *QUEUE_FIRST_TAIL* ||
+  second_pin=${second_screen##*'Awaiting permission'}
+  second_pin=${second_pin%%'Allow bash command?'*}
+  if [[ $second_pin != *QUEUE_SECOND_TAIL* || $second_pin == *QUEUE_FIRST_TAIL* ||
+        $second_prompt == *QUEUE_SECOND_TAIL* ||
         ! $second_prompt =~ Tool\ call:\ \"smoke-[0-9]+-second\" ]]; then
     printf 'Both calls are visible, but the second prompt does not identify its command:\n%s\n' "$second_screen" >&2
     exit 1
@@ -128,7 +134,36 @@ if [[ ${PERMISSIONS_QUEUED_BASH_ONLY:-0} == 1 ]]; then
   assert_one_copy QUEUE_SECOND_TAIL
   press Ctrl+D
   wait_for --gone 'Allow bash command?'
-  printf '%s\n' 'Queued Bash previews stay with their permission controls.'
+  wait_for --gone 'Awaiting permission'
+  wait_for '$ printf QUEUE_SECOND_HEAD'
+  printf '%s\n' 'Queued Bash cards are pinned during review and restored afterward.'
+  exit 0
+fi
+if [[ ${PERMISSIONS_LONG_BASH_ONLY:-0} == 1 ]]; then
+  submit 'fixture-long-bash-review'
+  wait_for 'Allow bash command?'
+  wait_for --stable
+  long_screen=$(active_screen)
+  if [[ $long_screen != *'Awaiting permission'* || $long_screen != *LONG_REVIEW_01* ||
+        $long_screen == *LONG_REVIEW_48* || $long_screen != *'Ctrl+Y allow once'* ]]; then
+    printf 'A long review must start on a bounded first page with approval controls visible:\n%s\n' "$long_screen" >&2
+    exit 1
+  fi
+  for _ in {1..8}; do
+    press PageDown
+  done
+  wait_for 'LONG_REVIEW_48'
+  long_screen=$(active_screen)
+  long_prompt=${long_screen##*'Allow bash command?'}
+  if [[ $long_prompt == *LONG_REVIEW_48* || $long_prompt != *'Ctrl+Y allow once'* ]]; then
+    printf 'Paging the tool card must not scroll away or fill the approval panel:\n%s\n' "$long_screen" >&2
+    exit 1
+  fi
+  press PageUp
+  wait_for --gone 'LONG_REVIEW_48'
+  press Ctrl+D
+  wait_for --gone 'Awaiting permission'
+  printf '%s\n' 'The complete long Bash command is pageable without hiding its approval controls.'
   exit 0
 fi
 review_then_deny \
