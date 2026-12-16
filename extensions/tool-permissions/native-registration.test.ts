@@ -627,7 +627,7 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
         },
       );
       assert.equal(saved.outcome, "allow_current");
-      return Promise.resolve({ allowed: true, decision: "allow_pattern" });
+      return Promise.resolve({ decision: "allow_pattern" });
     },
   });
   const path = join(fixture.root, "external.txt");
