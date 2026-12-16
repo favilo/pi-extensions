@@ -76,6 +76,16 @@ review_then_deny() {
     printf 'Unexpected rule explanation in the active prompt:\n%s\n' "$screen" >&2
     return 1
   fi
+  if [[ $title == 'Allow write to' ]]; then
+    local prompt=${screen##*'Allow write to'}
+    local reference
+    reference=$(jq -Rrs '[scan("Tool call: \"smoke-[0-9]+\"")] | first // ""' <<< "$prompt")
+    if [[ -z $reference ]] || ! jq -Rse --arg reference "$reference" \
+      'split($reference) | length == 3' <<< "$screen" >/dev/null; then
+      printf 'The write prompt and its preview must share an exact call reference:\n%s\n' "$screen" >&2
+      return 1
+    fi
+  fi
   if [[ $title == 'Allow edit to '* && $screen == *'Path: review-edit.txt'* ]]; then
     printf 'The edit target should appear only in the title:\n%s\n' "$screen" >&2
     return 1
