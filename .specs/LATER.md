@@ -18,3 +18,26 @@ compatibility, identify rules that use ECMAScript-only syntax or match
 differently between engines. Provide a way to validate and migrate those rules,
 and verify that an unsupported deny rule cannot silently become a non-match.
 
+## Preserve shell quoting in the subcommand rule preview
+
+Subcommand Rule Saving Mode drops the outer single quotes around this `jq`
+filter. Reproduce with:
+
+```sh
+jq -r '.balances | to_entries[] | "\(.key)\t\(.value.balance)"' documents/simplefin/latest.json
+```
+
+The preview shows:
+
+```text
+Subcommand Rule Saving Mode:
+  [x] 1. jq -r .balances | to_entries[] | "\(.key)\t\(.value.balance)"
+… documents/simplefin/latest.json
+```
+
+Preserve the original quoting in the preview. Without it, the displayed `|`
+characters appear to be shell pipes instead of part of one `jq` argument.
+Add a regression test for this example and check separately whether saving and
+matching the rule retain the argument boundaries. The display alone does not
+show whether rule matching or execution is affected.
+
