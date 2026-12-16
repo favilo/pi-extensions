@@ -27,7 +27,7 @@ type PromptComponent = {
   handleInput(data: string): void;
 };
 
-test("renders a permission preview as a non-context history entry while keeping the live prompt compact", async () => {
+test("renders a custom-tool preview as a non-context history entry with a matching prompt reference", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permission-preview-agent-"));
   const project = mkdtempSync(join(tmpdir(), "pi-permission-preview-project-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -52,6 +52,7 @@ test("renders a permission preview as a non-context history entry while keeping 
   >();
   let initialPreview = "";
   let component: PromptComponent | undefined;
+  let pendingReview: Promise<unknown> | undefined;
   let notifyPromptOpened!: () => void;
   const promptOpened = new Promise<void>((resolve) => {
     notifyPromptOpened = resolve;
@@ -95,18 +96,18 @@ test("renders a permission preview as a non-context history entry while keeping 
         if (event === "tool_call" || event === "tool_result")
           handlers.set(event, handler as ToolCallHandler);
       },
-      getAllTools: () => [],
+      getAllTools: () => [{ name: "permission_preview_tool" }],
     } as never);
 
     const preview = Array.from(
       { length: 80 },
       (_, index) => `line-${index + 1}`,
     ).join("\n");
-    const pending = handlers.get("tool_call")!(
+    pendingReview = handlers.get("tool_call")!(
       {
-        toolName: "bash",
+        toolName: "permission_preview_tool",
         toolCallId: "preview-call",
-        input: { command: preview },
+        input: { lines: preview.split("\n") },
       },
       {
         cwd: project,
@@ -145,16 +146,17 @@ test("renders a permission preview as a non-context history entry while keeping 
     assert.equal(entries.length, 1);
     assert.equal(entries[0]!.customType, "permission-preview");
     const entryData = entries[0]!.data as { title: string; body: string };
-    assert.equal(entryData.title, "Allow bash command?");
+    assert.equal(entryData.title, "Allow permission_preview_tool?");
     assert.match(entryData.body, /line-80/);
     assert.doesNotMatch(
       entryData.body,
-      /pi wants to run/,
+      /Allow permission_preview_tool\?/,
       "the preview carries content only, not prompt prose",
     );
     assert.ok(component);
     const promptText = component.render(100).join("\n");
     assert.doesNotMatch(promptText, /line-80/);
+    assert.match(promptText, /Tool call: "preview-call"/);
 
     const renderer = renderers.get("permission-preview");
     assert.ok(renderer);
@@ -177,9 +179,10 @@ test("renders a permission preview as a non-context history entry while keeping 
     const retainedReview = previewComponent.render(100).join("\n");
     renderData.body = originalBody;
     assert.match(reviewText, /line-80/);
+    assert.match(reviewText, /Tool call: "preview-call"/);
     assert.doesNotMatch(
       reviewText,
-      /Allow bash command\?/,
+      /Allow permission_preview_tool\?/,
       "the review render omits the title already shown in the prompt frame",
     );
 
@@ -192,7 +195,7 @@ test("renders a permission preview as a non-context history entry while keeping 
     assert.match(previewComponent.render(100).join("\n"), /line-80/);
 
     component.handleInput("\x04");
-    await pending;
+    await pendingReview;
     assert.equal(
       retainedReview,
       reviewText,
@@ -233,6 +236,10 @@ test("renders a permission preview as a non-context history entry while keeping 
       "unprompted calls never gain permission previews",
     );
   } finally {
+    if (component) {
+      component.handleInput("\x04");
+      await pendingReview;
+    }
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     rmSync(agentDir, { recursive: true, force: true });

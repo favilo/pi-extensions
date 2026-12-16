@@ -1022,7 +1022,7 @@ test("Rust asks for explicit Bash approval in RPC even under a broad allow", asy
   assert.deepEqual(prompts, [
     [
       "Allow bash command?",
-      `pi wants to run this shell command.\n\n${command}`,
+      `Tool call: "bash"\n\npi wants to run this shell command.\n\n${command}`,
     ],
   ]);
   const record = fixture.readAuditRecords().at(-1);
@@ -1583,6 +1583,8 @@ test("Rust presents and settles an export review through Pi's RPC confirmation",
     {
       title: "Export subagent result?",
       body: [
+        'Tool call: "export"',
+        "",
         "Path: export.json",
         "",
         "Export full versioned child context to a local file.",
@@ -1759,7 +1761,7 @@ test("Rust presents an unreadable export policy warning in RPC before applying Y
   assert.equal(warning?.title, "Permission policy warning");
   assert.match(
     warning.body,
-    /^User permission policy could not be read: .*EISDIR/,
+    /^Tool call: "export"\n\nUser permission policy could not be read: .*EISDIR/,
   );
   assert.ok(warning.body.endsWith(`\n\nPath: ${policy}`));
   const audit = fixture.readAudit();
@@ -2253,7 +2255,7 @@ test("Rust presents a read policy warning in RPC before considering the YOLO all
   assert.equal(warning?.title, "Permission policy warning");
   assert.match(
     warning.body,
-    /^User permission policy could not be read: .*EISDIR/,
+    /^Tool call: "read"\n\nUser permission policy could not be read: .*EISDIR/,
   );
   assert.ok(warning.body.endsWith(`\n\nPath: ${policy}`));
   const audit = fixture.readAudit();
@@ -2294,7 +2296,10 @@ test("Rust requires one-time RPC confirmation for a read with a broken ignore fi
   });
   assert.equal(warnings.length, 2);
   assert.equal(warnings[0], "Permission file needs attention");
-  assert.match(warnings[1], /^.*\.aiignore[^\n]*\n\nPath:/);
+  assert.match(
+    warnings[1],
+    /^Tool call: "read"\n\n.*\.aiignore[^\n]*\n\nPath:/,
+  );
   assert.ok(
     warnings[1].endsWith(
       "Allow this call once so the file can be fixed. This does not save a rule.",

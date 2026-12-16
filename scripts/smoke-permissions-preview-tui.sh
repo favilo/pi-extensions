@@ -35,7 +35,7 @@ fi
 EDITOR
 chmod +x "$editor"
 
-tui_start --rows 68 --cwd "$scratch/project" \
+tui_start --rows "${PERMISSIONS_SMOKE_ROWS:-68}" --cols "${PERMISSIONS_SMOKE_COLS:-120}" --cwd "$scratch/project" \
   --env "HOME=$scratch" --env "PI_CODING_AGENT_DIR=$scratch/agent" \
   --env "VISUAL=$editor" \
   --env PI_OFFLINE=1 --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
@@ -112,7 +112,8 @@ if [[ ${PERMISSIONS_QUEUED_BASH_ONLY:-0} == 1 ]]; then
   first_prompt=${first_screen##*'Allow bash command?'}
   second_prompt=${second_screen##*'Allow bash command?'}
   if [[ $first_prompt != *QUEUE_FIRST_TAIL* || $first_prompt == *QUEUE_SECOND_TAIL* ||
-        $second_prompt != *QUEUE_SECOND_TAIL* || $second_prompt == *QUEUE_FIRST_TAIL* ]]; then
+        $second_prompt != *QUEUE_SECOND_TAIL* || $second_prompt == *QUEUE_FIRST_TAIL* ||
+        ! $second_prompt =~ Tool\ call:\ \"smoke-[0-9]+-second\" ]]; then
     printf 'Both calls are visible, but the second prompt does not identify its command:\n%s\n' "$second_screen" >&2
     exit 1
   fi

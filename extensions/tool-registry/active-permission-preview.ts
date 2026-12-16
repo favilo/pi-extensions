@@ -1,4 +1,4 @@
-import type { Component } from "@earendil-works/pi-tui";
+import { Text, type Component } from "@earendil-works/pi-tui";
 
 // Pi can load the permission and renderer entrypoints through separate module
 // loaders. They still share this process-local, weak registry of live cards.
@@ -14,16 +14,38 @@ const releaseCard = new FinalizationRegistry<{
   if (pending.get(id) === reference) pending.delete(id);
 });
 
+type PermissionPreviewPlacement =
+  { kind: "card"; text: string } | { kind: "prompt" };
+
+export function permissionCallReference(toolCallId: string): string {
+  return `Tool call: ${JSON.stringify(toolCallId)}`;
+}
+
 class PendingToolCard implements Component {
-  #preview?: { text: string; component: Component };
+  #preview?: {
+    placement: PermissionPreviewPlacement;
+    component: Component;
+    reference: Text;
+  };
 
   constructor(
     public normal: Component,
     public renderPreview: (text: string, normal: Component) => Component,
   ) {}
 
-  show(text: string): () => void {
-    const preview = { text, component: this.renderPreview(text, this.normal) };
+  show(placement: PermissionPreviewPlacement, reference: string): () => void {
+    const preview = {
+      placement,
+      reference: new Text(reference, 0, 0),
+      component:
+        placement.kind === "card"
+          ? this.renderPreview(placement.text, this.normal)
+          : new Text(
+              "Bash command shown in the active permission prompt.",
+              0,
+              0,
+            ),
+    };
     this.#preview = preview;
     return () => {
       if (this.#preview === preview) this.#preview = undefined;
@@ -36,17 +58,25 @@ class PendingToolCard implements Component {
   ): void {
     this.normal = normal;
     this.renderPreview = renderPreview;
-    if (this.#preview)
-      this.#preview.component = renderPreview(this.#preview.text, normal);
+    if (this.#preview?.placement.kind === "card") {
+      this.#preview.component = renderPreview(
+        this.#preview.placement.text,
+        normal,
+      );
+    }
   }
 
   invalidate(): void {
     this.normal.invalidate();
     this.#preview?.component.invalidate();
+    this.#preview?.reference.invalidate();
   }
 
   render(width: number): string[] {
-    return (this.#preview?.component ?? this.normal).render(width);
+    const preview = this.#preview;
+    return preview
+      ? [...preview.reference.render(width), ...preview.component.render(width)]
+      : this.normal.render(width);
   }
 }
 
@@ -77,10 +107,13 @@ export function renderWithActivePermissionPreview(
   return next;
 }
 
-/** Place the full review above the prompt if this tool has a compatible card. */
+/** Bind the live card to the active review until the returned cleanup runs. */
 export function putPermissionPreviewInToolCard(
   toolCallId: string,
-  text: string,
+  placement: PermissionPreviewPlacement,
 ): (() => void) | undefined {
-  return pending.get(toolCallId)?.deref()?.show(text);
+  return pending
+    .get(toolCallId)
+    ?.deref()
+    ?.show(placement, permissionCallReference(toolCallId));
 }

@@ -139,6 +139,7 @@ struct Preview {
     title: String,
     body: String,
     sticky_header: Option<String>,
+    call_reference: Option<String>,
     review_id: Option<u32>,
     tool_call_id: Option<ToolCallId>,
     line_count: u32,
@@ -153,6 +154,7 @@ impl Preview {
             title: data.get_named_property("title").ok()?,
             body,
             sticky_header: data.get_named_property("stickyHeader").ok(),
+            call_reference: data.get_named_property("callReference").ok(),
             review_id: data.get_named_property("reviewId").ok(),
             tool_call_id: data
                 .get_named_property::<String>("toolCallId")
@@ -185,6 +187,10 @@ impl Preview {
             }
             let summary = color.call(FnArgs::from(("dim".to_owned(), summary)))?;
             format!("{header}\n\n{summary}")
+        };
+        let text = match &self.call_reference {
+            Some(reference) => format!("{reference}\n{text}"),
+            None => text,
         };
         text_renderer.draw(&env, text, width)
     }

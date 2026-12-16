@@ -116,6 +116,7 @@ type PromptInputHost = {
 
 type PromptRenderModel = {
   title: string;
+  callReference?: string;
   stickyHeader?: string;
   canSave: boolean;
   editOnly?: boolean;
@@ -474,6 +475,7 @@ function createFallbackRenderer(
       const selected = new Set(interaction.selectedSubcommandIndices());
       return [
         ...styled("heading", "Subcommand Rule Saving Mode:"),
+        ...(model.callReference ? styled("muted", model.callReference) : []),
         ...model.subcommands.flatMap((command, index) =>
           styled(
             selected.has(index) ? "success" : "dim",
@@ -496,6 +498,7 @@ function createFallbackRenderer(
     const contentWidth = Math.max(1, width - 2);
     return [
       ...styled("heading", model.title),
+      ...(model.callReference ? styled("muted", model.callReference) : []),
       ...(model.stickyHeader ? styled("muted", model.stickyHeader) : []),
       "",
       ...(model.publishedPreview

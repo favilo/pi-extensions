@@ -32,6 +32,12 @@ impl QueuedConfirmation {
         parent: Option<Object>,
         is_active: impl Fn() -> bool + 'static,
     ) -> Result<PromiseRaw<'static, Option<PromptQueueDecision>>> {
+        let call_id = self.tool_call_id.clone().into_string();
+        let body = format!(
+            "Tool call: {}\n\n{}",
+            serde_json::Value::String(call_id),
+            self.body
+        );
         QueuedPrompt {
             session_id: self.session_id,
             tool_call_id: self.tool_call_id,
@@ -40,7 +46,7 @@ impl QueuedConfirmation {
             &env,
             parent,
             is_active,
-            |signal| Ui::prepare_confirmation(ui, self.title, self.body, options(&env, signal)?),
+            |signal| Ui::prepare_confirmation(ui, self.title, body, options(&env, signal)?),
             |allow| resolution(*allow),
         )?
         .then(|reply| Ok(reply.value.map(|allow| resolution(allow).decision)))

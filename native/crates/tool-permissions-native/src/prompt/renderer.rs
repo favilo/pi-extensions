@@ -7,6 +7,7 @@ use super::interaction::{PromptInteraction, SteeringEditorMode};
 #[napi(object)]
 pub struct PromptRenderModel {
     pub title: String,
+    pub call_reference: Option<String>,
     pub sticky_header: Option<String>,
     pub can_save: bool,
     pub edit_only: Option<bool>,
@@ -68,9 +69,12 @@ pub(crate) fn create<'env>(
         let width = ctx.get::<u32>(0)?;
         let styled = painter.styled.borrow_back(ctx.env)?;
         if interaction.subcommands_open() {
-            return render_subcommands(&interaction, &model.subcommands, |style, text| {
-                styled.call(FnArgs::from((style, text, width)))
-            });
+            return render_subcommands(
+                &interaction,
+                &model.subcommands,
+                model.call_reference.as_deref(),
+                |style, text| styled.call(FnArgs::from((style, text, width))),
+            );
         }
         render_review(*ctx.env, &interaction, &model, &painter, &styled, width)
     })
@@ -79,12 +83,16 @@ pub(crate) fn create<'env>(
 fn render_subcommands(
     interaction: &PromptInteraction,
     commands: &[String],
+    call_reference: Option<&str>,
     paint: impl Fn(PromptStyle, String) -> Result<Vec<String>>,
 ) -> Result<Vec<String>> {
     let mut lines = paint(
         PromptStyle::Heading,
         "Subcommand Rule Saving Mode:".to_owned(),
     )?;
+    if let Some(reference) = call_reference {
+        lines.extend(paint(PromptStyle::Muted, reference.to_owned())?);
+    }
     let indices = interaction.selected_subcommand_indices();
     for (index, command) in commands.iter().enumerate() {
         let selected =
@@ -120,6 +128,9 @@ fn render_review(
 ) -> Result<Vec<String>> {
     let style = |color, text| styled.call(FnArgs::from((color, text, width)));
     let mut lines = style(PromptStyle::Heading, model.title.clone())?;
+    if let Some(reference) = &model.call_reference {
+        lines.extend(style(PromptStyle::Muted, reference.clone())?);
+    }
     if let Some(sticky) = model.sticky_header.as_ref().filter(|text| !text.is_empty()) {
         lines.extend(style(PromptStyle::Muted, sticky.clone())?);
     }

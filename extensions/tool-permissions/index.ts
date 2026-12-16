@@ -86,7 +86,10 @@ import type {
   ToolPermissionBoundary,
   ToolRequest,
 } from "./permission-boundary.ts";
-import { putPermissionPreviewInToolCard } from "../tool-registry/active-permission-preview.ts";
+import {
+  permissionCallReference,
+  putPermissionPreviewInToolCard,
+} from "../tool-registry/active-permission-preview.ts";
 import { SteeringEditor } from "./steering-editor.ts";
 import {
   NATIVE_PROMPT_QUEUE_NONCE,
@@ -215,6 +218,7 @@ type PermissionPreview = {
   stickyHeader?: string;
   toolCallId: string;
   reviewId: number;
+  callReference?: string;
 };
 
 type PermissionPreviewPublisher = {
@@ -791,9 +795,16 @@ async function presentScrollablePermission(
   toolCallId: string | undefined,
   previewText?: string,
   activation?: NativeReviewActivation,
+  requestReference?: string,
 ): Promise<PermissionResult> {
+  const callReference = toolCallId
+    ? permissionCallReference(toolCallId)
+    : (requestReference ??
+      (ctx.toolCallId ? permissionCallReference(ctx.toolCallId) : undefined));
   if (ctx.mode !== "tui" || !ctx.ui.custom) {
-    const bodyWithHeader = stickyHeader ? `${stickyHeader}\n\n${body}` : body;
+    const bodyWithHeader = [callReference, stickyHeader, body]
+      .filter((line) => line !== undefined)
+      .join("\n\n");
     const confirmation =
       confirmWithNative(ctx.ui, title, bodyWithHeader, signal) ??
       ctx.ui.confirm(title, bodyWithHeader, { signal });
@@ -887,13 +898,24 @@ async function presentScrollablePermission(
   const interaction =
     activation?.interaction ??
     createPromptInteraction(subcommandsToSave.length);
+  // The command must accompany the approval keys, regardless of where Pi
+  // has rendered earlier Bash cards or how the terminal has scrolled.
+  const bashInPrompt =
+    allowPattern?.toolName === "bash" && previewText !== undefined;
   const restoreToolCard =
-    toolCallId && ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded
-      ? putPermissionPreviewInToolCard(toolCallId, previewText ?? body)
+    toolCallId &&
+    (bashInPrompt || (ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded))
+      ? putPermissionPreviewInToolCard(
+          toolCallId,
+          bashInPrompt
+            ? { kind: "prompt" }
+            : { kind: "card", text: previewText ?? body },
+        )
       : undefined;
-  if (restoreToolCard) ctx.ui.setToolsExpanded?.(true);
+  const usesPiExpansion = bashInPrompt || restoreToolCard !== undefined;
+  if (usesPiExpansion) ctx.ui.setToolsExpanded?.(true);
   let reviewId: number | null = null;
-  if (!restoreToolCard && toolCallId && typeof pi.appendEntry === "function") {
+  if (!usesPiExpansion && toolCallId && typeof pi.appendEntry === "function") {
     if (activation) {
       reviewId = activation.trackPreview?.() ?? null;
     } else if (ctx.trackNativePreview) {
@@ -965,10 +987,13 @@ async function presentScrollablePermission(
         const render = interaction.createRenderer(
           {
             title,
+            callReference,
             stickyHeader,
             canSave: Boolean(allowPattern && !allowPattern.editOnly),
             editOnly: allowPattern?.editOnly,
-            publishedPreview: publishedPreview || restoreToolCard !== undefined,
+            publishedPreview:
+              publishedPreview ||
+              (!bashInPrompt && restoreToolCard !== undefined),
             subcommands: subcommandsToSave,
           },
           {
@@ -981,6 +1006,16 @@ async function presentScrollablePermission(
                 theme.fg("muted", "… "),
               ),
             body: (width) => {
+              if (bashInPrompt && ctx.ui.getToolsExpanded?.() === false) {
+                return wrapWithContinuation(
+                  theme.fg(
+                    "muted",
+                    `${previewText.split("\n").length} lines — Ctrl+O to expand`,
+                  ),
+                  width,
+                  theme.fg("muted", "… "),
+                );
+              }
               const continuationPrefix = theme.fg("muted", "… ");
               return rawLines.flatMap((line) =>
                 wrapWithContinuation(line, width, continuationPrefix),
@@ -1146,7 +1181,7 @@ async function presentScrollablePermission(
               typeof keybindings?.matches === "function"
                 ? Boolean(keybindings.matches(data, "app.tools.expand"))
                 : matchesKey(data, "ctrl+o");
-            if (expandKey && restoreToolCard && ctx.ui.getToolsExpanded) {
+            if (expandKey && usesPiExpansion && ctx.ui.getToolsExpanded) {
               ctx.ui.setToolsExpanded?.(!ctx.ui.getToolsExpanded());
             }
             const shiftedSave = matchesKey(data, "ctrl+shift+a");
@@ -1188,6 +1223,7 @@ async function presentScrollablePermission(
         title,
         body: previewText ?? body,
         ...(stickyHeader ? { stickyHeader } : {}),
+        callReference,
         toolCallId,
         reviewId,
       });
@@ -1342,6 +1378,10 @@ async function askScrollablePermission(
         signal,
         request.toolCallId,
         previewText,
+        undefined,
+        request.actor.kind === "main" && ctx.toolCallId
+          ? permissionCallReference(ctx.toolCallId)
+          : `Permission request: ${identity.requestId}`,
       );
       logSubagentDebug("permission-queue-settle", {
         identity,
