@@ -6,7 +6,7 @@ use super::{
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
 use crate::interactive::preview::SessionPreviews;
-use crate::prompt::{PromptInteraction, QueuedPrompt};
+use crate::prompt::{PromptInteraction, QueuedPrompt, RegisteredRule};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
 use napi::bindgen_prelude::{
@@ -31,12 +31,29 @@ pub enum ReviewRequest {
 }
 impl ReviewRequest {
     fn interaction(&self) -> PromptInteraction {
-        match self {
-            Self::Bash { review } => {
-                PromptInteraction::for_bash(review.cwd.clone(), review.subcommands.clone())
-            }
-            _ => PromptInteraction::default(),
-        }
+        let (cwd, rule) = match self {
+            Self::Destination { review } => (
+                &review.cwd,
+                RegisteredRule::Path {
+                    tool: review.tool_name.unwrap_or(ReviewTool::Write).name(),
+                    pattern: review.suggested_pattern.clone(),
+                },
+            ),
+            Self::Bash { review } => (
+                &review.cwd,
+                RegisteredRule::Bash {
+                    pattern: review.suggested_pattern.clone(),
+                    subcommands: review.subcommands.clone(),
+                },
+            ),
+            Self::Custom { review } if review.rule_draft.is_some() => (
+                &review.cwd,
+                RegisteredRule::CustomEditOnly(review.custom_tool.clone()),
+            ),
+            Self::Custom { review } => (&review.cwd, RegisteredRule::Disabled),
+            Self::PolicyWarning { review } => (&review.cwd, RegisteredRule::Disabled),
+        };
+        PromptInteraction::for_review(cwd.clone(), rule)
     }
 }
 

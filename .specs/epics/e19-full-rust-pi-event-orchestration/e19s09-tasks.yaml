@@ -90,5 +90,9 @@ tasks:
       saves now use the native review's cwd and command list instead of data from
       the presenter (RED 7573c955). Bundled tests, strict Clippy, npm run check:ci,
       the full suite (46 Rust and 502 TypeScript passed, 1 skipped), and both
+      live Pi TUI smokes passed. Registered quick saves use the exact native
+      rule, and custom saves require a nonempty edited rule with no placeholders
+      (RED abc4d6ed). Three bundled save contracts, strict Clippy, npm run check:ci,
+      the full suite (46 Rust and 504 TypeScript passed, 1 skipped), and both
       live Pi TUI smokes passed. Do not mark passing until the remaining
       non-deferred routes pass parity verification.

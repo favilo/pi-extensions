@@ -837,12 +837,19 @@ async function presentScrollablePermission(
     }
     const { outcome, destination } = interaction.persistRule(
       intent,
-      {
-        cwd: ctx.cwd,
-        scope,
-        tool: allowPattern.toolName,
-        ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
-      },
+      activation
+        ? {
+            scope,
+            ...(intent === "edited"
+              ? { ruleJson: JSON.stringify(editedRule) }
+              : {}),
+          }
+        : {
+            cwd: ctx.cwd,
+            scope,
+            tool: allowPattern.toolName,
+            ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
+          },
       nodeHost,
       piProjectConfig,
     );

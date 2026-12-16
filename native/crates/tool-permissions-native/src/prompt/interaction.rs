@@ -1,4 +1,5 @@
 use super::renderer::PromptRenderModel;
+use super::rule_target::{RegisteredRule, RegisteredRuleSave, SaveInput};
 use crate::PromptQueueDecision;
 use crate::rule_save::destination::{PolicyScope, TargetError};
 use crate::{policy, rule_save};
@@ -113,14 +114,17 @@ impl PreviewReview {
 }
 
 impl PromptInteraction {
-    pub(crate) fn for_bash(cwd: String, commands: Vec<String>) -> Self {
-        Self::with_subcommands(commands.len(), Some(PreparedSubcommands { cwd, commands }))
+    pub(crate) fn for_review(cwd: String, rule: RegisteredRule) -> Self {
+        Self::with_subcommands(
+            rule.subcommand_count(),
+            Some(RegisteredRuleSave { cwd, rule }),
+        )
     }
 
-    fn with_subcommands(count: usize, prepared: Option<PreparedSubcommands>) -> Self {
+    fn with_subcommands(count: usize, prepared: Option<RegisteredRuleSave>) -> Self {
         Self {
             state: Arc::new(PromptState {
-                prepared_subcommands: prepared,
+                registered_rule: prepared,
                 subcommands: Mutex::new(SubcommandSelection {
                     open: false,
                     selected: vec![true; count],
@@ -142,12 +146,7 @@ struct PromptState {
     preview_collapsed: AtomicBool,
     rule_editor_open: AtomicBool,
     subcommands: Mutex<SubcommandSelection>,
-    prepared_subcommands: Option<PreparedSubcommands>,
-}
-
-struct PreparedSubcommands {
-    cwd: String,
-    commands: Vec<String>,
+    registered_rule: Option<RegisteredRuleSave>,
 }
 
 #[derive(Default)]
@@ -206,37 +205,34 @@ impl PromptInteraction {
             };
         }
         let outcome = self.complete_rule_save(intent, || {
-            let prepared = match intent {
-                RuleSaveIntent::Subcommands => self.state.prepared_subcommands.as_ref(),
-                _ => None,
+            let input = if let Some(registered) = &self.state.registered_rule {
+                registered.input(intent, request.rule_json)?
+            } else {
+                SaveInput {
+                    cwd: request.cwd.as_deref().ok_or(Failed)?,
+                    tool: match intent {
+                        RuleSaveIntent::Subcommands => "bash",
+                        _ => request.tool.as_deref().ok_or(Failed)?,
+                    },
+                    rule_json: request.rule_json,
+                    subcommands: request.subcommands.as_deref(),
+                }
             };
-            let cwd = prepared
-                .map(|review| review.cwd.as_str())
-                .or(request.cwd.as_deref())
-                .ok_or(Failed)?;
-            let subcommands = prepared
-                .map(|review| review.commands.as_slice())
-                .or(request.subcommands.as_deref());
             let host = NodeHost::from_host(&node_host).map_err(|_| Failed)?;
             let project = ProjectConfig::from_host(&project_config).map_err(|_| Failed)?;
             let fs = host.file_system();
-            let path =
-                request
-                    .scope
-                    .resolve(env, fs, &project, cwd)
-                    .map_err(|error| match error {
-                        TargetError::Untrusted => Untrusted,
-                        TargetError::Host(_) => Failed,
-                    })?;
+            let path = request
+                .scope
+                .resolve(env, fs, &project, input.cwd)
+                .map_err(|error| match error {
+                    TargetError::Untrusted => Untrusted,
+                    TargetError::Host(_) => Failed,
+                })?;
             destination = Some(path.clone());
             let rules = self
-                .rules_to_persist(intent, request.rule_json, subcommands)
+                .rules_to_persist(intent, input.rule_json, input.subcommands)
                 .ok_or(Failed)?;
-            let tool = if matches!(intent, RuleSaveIntent::Subcommands) {
-                "bash".to_owned()
-            } else {
-                policy::permission_key_for_tool(request.tool.as_deref().ok_or(Failed)?)
-            };
+            let tool = policy::permission_key_for_tool(input.tool);
             for rule in rules {
                 if !self.can_save_rule(intent) {
                     return Err(Inactive);
