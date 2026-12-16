@@ -25,6 +25,39 @@ type VisiblePrompt = {
   render(width: number): string[];
 };
 
+test("the WASM custom presenter finishes the Pi prompt only once", async () => {
+  const prompt = createPromptInteraction(0);
+  const completedWhileOpen: boolean[] = [];
+  const outcome = await prompt.presentCustom(
+    {
+      confirm: async () => false,
+      custom(factory) {
+        return new Promise((resolve) => {
+          const component = factory(
+            { requestRender() {}, stop() {}, start() {} },
+            {},
+            {},
+            (result) => {
+              completedWhileOpen.push(prompt.isOpen());
+              resolve(result);
+            },
+          ) as VisiblePrompt;
+          component.handleInput("deny");
+          component.handleInput("deny");
+        });
+      },
+    },
+    (_tui, _theme, _keys, finish) => ({
+      render: () => [],
+      handleInput: () => finish({ allowed: false, decision: "deny" }),
+    }),
+    () => false,
+  );
+
+  assert.deepEqual(outcome, { allowed: false, decision: "deny" });
+  assert.deepEqual(completedWhileOpen, [false]);
+});
+
 test("a WASM review save persists the rule before allowing the current call", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-wasm-review-save-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
