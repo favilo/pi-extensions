@@ -137,6 +137,19 @@ impl PromptInteraction {
     pub(crate) fn preview_review(&self) -> PreviewReview {
         PreviewReview(Arc::downgrade(&self.state))
     }
+
+    pub(crate) fn has_saved_approval(&self) -> bool {
+        self.state.saved_approval.lock().is_some()
+    }
+
+    pub(crate) fn take_saved_approval(&self) -> Option<SavedApproval> {
+        self.state.saved_approval.lock().take()
+    }
+}
+
+pub(crate) struct SavedApproval {
+    pub pattern: String,
+    pub scope: PolicyScope,
 }
 
 #[derive(Default)]
@@ -147,6 +160,7 @@ struct PromptState {
     rule_editor_open: AtomicBool,
     subcommands: Mutex<SubcommandSelection>,
     registered_rule: Option<RegisteredRuleSave>,
+    saved_approval: Mutex<Option<SavedApproval>>,
 }
 
 #[derive(Default)]
@@ -193,6 +207,7 @@ impl PromptInteraction {
         use RuleSaveOutcome::{Failed, Inactive, NoSelection, Untrusted};
         let mut destination = None;
         let mut count = 0;
+        let mut saved_pattern = None;
         if matches!(intent, RuleSaveIntent::Subcommands)
             && self.is_open()
             && self.subcommands_open()
@@ -239,9 +254,19 @@ impl PromptInteraction {
                 }
                 rule_save::persist(env, fs, &path, &tool, &rule).map_err(|_| Failed)?;
                 count += 1;
+                saved_pattern = Some(rule);
             }
             Ok(())
         });
+        if matches!(outcome, RuleSaveOutcome::AllowCurrent)
+            && self.state.registered_rule.is_some()
+            && let Some(pattern) = saved_pattern
+        {
+            *self.state.saved_approval.lock() = Some(SavedApproval {
+                pattern,
+                scope: request.scope,
+            });
+        }
         PromptRuleSaveResult {
             outcome,
             destination,

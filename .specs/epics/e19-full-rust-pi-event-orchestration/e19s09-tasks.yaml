@@ -94,7 +94,14 @@ tasks:
       rule, and custom saves require a nonempty edited rule with no placeholders
       (RED abc4d6ed). Three bundled save contracts, strict Clippy, npm run check:ci,
       the full suite (46 Rust and 504 TypeScript passed, 1 skipped), and both
-      live Pi TUI smokes passed. Do not mark passing until the remaining
+      live Pi TUI smokes passed. Activated reviews now require a successful
+      native current-review save for a saved approval, and audit the rule and
+      scope from that write (RED f04cb229). Bash subcommand saves remain
+      future-only, and reviews without session identity retain compatibility.
+      The bundled registration suite (111 passed), npm run check:ci, the full
+      suite (46 Rust and 504 TypeScript passed, 1 skipped), and both installed-Pi
+      smokes passed. Story traceability and story-tag coverage were skipped by
+      user-directed waiver. Do not mark passing until the remaining
       non-deferred routes pass parity verification.
   - id: 4
     description: Create GLOSSARY.md with the permission review vocabulary.

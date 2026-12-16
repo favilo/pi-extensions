@@ -218,8 +218,10 @@ impl TuiPresenter {
         let (review, target) = review.into_request();
         let result_state = Arc::clone(&self.result_state);
         let present = self.present_review.borrow_back(&env)?;
-        let pending = if let Some(queue) = queue {
-            let interaction = review.interaction();
+        let interaction = queue.as_ref().map(|_| review.interaction());
+        let pending = if let (Some(queue), Some(interaction)) = (queue, interaction.as_ref()) {
+            let resolving = interaction.clone();
+            let closing = interaction.clone();
             queue
                 .present(
                     &env,
@@ -239,10 +241,10 @@ impl TuiPresenter {
                         )?
                         .create_ref()
                     },
-                    TuiOutcome::queue_resolution,
+                    move |outcome| outcome.queue_resolution(resolving.has_saved_approval()),
                 )?
                 .finally(move |_| {
-                    interaction.take_settlement();
+                    closing.take_settlement();
                     Ok(())
                 })?
         } else {
@@ -251,16 +253,26 @@ impl TuiPresenter {
                 .then(|reply| Ok(Some(reply.value)))?
         };
         pending.then(move |reply| {
-            if !active() {
-                return Ok(Some("Permission session is closed.".to_owned()));
-            }
-            let outcome = reply.value.unwrap_or(TuiOutcome {
+            let mut outcome = reply.value.unwrap_or(TuiOutcome {
                 allowed: false,
                 decision: ReviewDecision::Cancel,
                 steering: None,
                 pattern: None,
                 scope: None,
             });
+            if let Some(interaction) = interaction {
+                let saved = interaction.take_saved_approval();
+                if matches!(outcome.decision, ReviewDecision::AllowPattern) {
+                    // The registered presenter reports intent, not what was saved.
+                    (outcome.pattern, outcome.scope) = match saved {
+                        Some(saved) => (Some(saved.pattern), Some(saved.scope)),
+                        None => (None, None),
+                    };
+                }
+            }
+            if !active() {
+                return Ok(Some("Permission session is closed.".to_owned()));
+            }
             let denial = match target {
                 ReviewTarget::Tool { cwd, subject } => {
                     outcome.settle(reply.env, &node, &cwd, &subject)
@@ -301,12 +313,13 @@ pub enum ReviewDecision {
 }
 
 impl TuiOutcome {
-    fn queue_resolution(&self) -> PromptQueueResolution {
-        let decision = if self.allowed
-            && matches!(
-                self.decision,
-                ReviewDecision::AllowOnce | ReviewDecision::AllowPattern
-            ) {
+    fn queue_resolution(&self, saved_approval: bool) -> PromptQueueResolution {
+        let approved = match self.decision {
+            ReviewDecision::AllowOnce => true,
+            ReviewDecision::AllowPattern => saved_approval,
+            ReviewDecision::Deny | ReviewDecision::Cancel => false,
+        };
+        let decision = if self.allowed && approved {
             PromptQueueDecision::Allow
         } else {
             PromptQueueDecision::Deny
