@@ -724,17 +724,17 @@ test("a registered save key writes through NodeHost without a TypeScript persist
   assert.equal(permissionDecision(policy.read, { path: review.path }), "allow");
 });
 
-test("Rust persists and completes a registered rule after the editor returns its contents", async (t) => {
+test("Rust prepares and reads back a registered rule file with a launch-only editor adapter", async (t) => {
   const tool = "mcp__fixture__lookup";
   const controller = new AbortController();
-  const editorScopes: string[] = [];
+  const openedFiles: string[] = [];
   const saveNotices: unknown[] = [];
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     async presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
       let outcome: NativeReviewIntent = { decision: "deny" };
-      const input = activation.interaction.createInputHandler({
+      const host = {
         decode: () => ({
           expand: false,
           tab: false,
@@ -747,12 +747,12 @@ test("Rust persists and completes a registered rule after the editor returns its
           editProjectRule: false,
           subcommands: false,
         }),
-        editorMode: () => "plain",
+        editorMode: () => "plain" as const,
         cancelled: () => activation.signal.aborted,
         dispatch: () => assert.fail("unexpected compatibility dispatch"),
         activated: {
           steeringText: () => "",
-          finish: (verdict) => {
+          finish: (verdict: NativeReviewIntent) => {
             outcome = verdict;
           },
           persistence: {
@@ -762,20 +762,32 @@ test("Rust persists and completes a registered rule after the editor returns its
               configDirName: ".pi",
               trustEntry: () => null,
             },
-            report: (intent, scope, result) =>
-              saveNotices.push([intent, scope, result.outcome]),
+            report: (
+              intent: string,
+              scope: string,
+              result: { outcome: string },
+            ) => saveNotices.push([intent, scope, result.outcome]),
           },
-          async editRule(scope) {
-            editorScopes.push(scope);
-            if (editorScopes.length === 2) {
-              controller.abort();
-              return '{"query":"^late$"}';
-            }
-            return '{"query":"^fixture$"}';
+          editRule: async () => undefined,
+          editor: {
+            async launch(path: string) {
+              openedFiles.push(path);
+              const buffer = readFileSync(path, "utf8");
+              assert.match(buffer, /# Scope: user/);
+              assert.match(buffer, /\{"query":"\(\?!\)"\}/);
+              const late = openedFiles.length === 2;
+              if (late) controller.abort();
+              writeFileSync(
+                path,
+                `# Edited rule\n\n{"query":"^${late ? "late" : "fixture"}$"}\n`,
+              );
+              return true;
+            },
+            report: (message: string) => assert.fail(message),
           },
         },
-      });
-      input("edit-user");
+      };
+      activation.interaction.createInputHandler(host)("edit-user");
       await new Promise<void>((resolve) => setImmediate(resolve));
       return outcome;
     },
@@ -792,7 +804,8 @@ test("Rust persists and completes a registered rule after the editor returns its
   );
 
   assert.deepEqual(result, { result: undefined, delegated: false });
-  assert.deepEqual(editorScopes, ["user"]);
+  assert.equal(openedFiles.length, 1);
+  assert.equal(existsSync(openedFiles[0]), false);
   assert.deepEqual(saveNotices, [["edited", "user", "allow_current"]]);
   const policyPath = join(fixture.root, "permissions.toml");
   const saved = readFileSync(policyPath, "utf8");
@@ -813,7 +826,8 @@ test("Rust persists and completes a registered rule after the editor returns its
     result: { block: true, reason: `User denied ${tool}.` },
     delegated: false,
   });
-  assert.deepEqual(editorScopes, ["user", "user"]);
+  assert.equal(openedFiles.length, 2);
+  assert.equal(existsSync(openedFiles[1]), false);
   assert.deepEqual(saveNotices, [["edited", "user", "allow_current"]]);
   assert.equal(readFileSync(policyPath, "utf8"), saved);
 });
