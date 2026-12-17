@@ -690,6 +690,72 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
   );
 });
 
+test("a registered save key writes through NodeHost without a TypeScript persistence callback", async (t) => {
+  const saveNotices: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    presentPermissionReview(_review, _context, activation) {
+      assert.ok(activation);
+      let outcome: NativeReviewIntent = { decision: "deny" };
+      const host = {
+        decode: () => ({
+          expand: false,
+          tab: false,
+          escape: false,
+          approve: false,
+          deny: false,
+          saveUser: true,
+          saveProject: false,
+          editUserRule: false,
+          editProjectRule: false,
+          subcommands: false,
+        }),
+        editorMode: () => "plain" as const,
+        cancelled: () => activation.signal.aborted,
+        dispatch: () => assert.fail("unexpected compatibility dispatch"),
+        activated: {
+          steeringText: () => "",
+          finish: (verdict: NativeReviewIntent) => {
+            outcome = verdict;
+          },
+          saveReviewed: () => {},
+          saveSubcommands: () => {},
+          editRule: () => assert.fail("unexpected editor launch"),
+          persistence: {
+            nodeHost,
+            projectConfig: {
+              agentDir: () => fixture.root,
+              configDirName: ".pi",
+              trustEntry: () => null,
+            },
+            report: (
+              intent: string,
+              scope: string,
+              result: { outcome: string },
+            ) => saveNotices.push([intent, scope, result.outcome]),
+          },
+        },
+      };
+      activation.interaction.createInputHandler(host)("save-user");
+      return Promise.resolve(outcome);
+    },
+  });
+  const path = join(fixture.root, "external.txt");
+  writeFileSync(path, "fixture");
+
+  const review = await fixture.readPath(path, undefined, {
+    mode: "tui",
+    hasUI: true,
+    sessionId: "native-key-persistence",
+  });
+
+  assert.equal(review.result, undefined);
+  assert.deepEqual(saveNotices, [["review", "user", "allow_current"]]);
+  const policy = parsePermissions(
+    readFileSync(join(fixture.root, "permissions.toml"), "utf8"),
+  );
+  assert.equal(permissionDecision(policy.read, { path: review.path }), "allow");
+});
+
 test("Rust requires a nonempty edited rule for a registered custom review", async (t) => {
   const tool = "mcp__fixture__lookup";
   const saveOutcomes: string[] = [];
