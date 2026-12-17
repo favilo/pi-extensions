@@ -143,6 +143,14 @@ impl PromptInteraction {
         self.state.saved_approval.lock().is_some()
     }
 
+    pub(super) fn has_saved_approval_in(&self, scope: PolicyScope) -> bool {
+        self.state
+            .saved_approval
+            .lock()
+            .as_ref()
+            .is_some_and(|saved| saved.scope == scope)
+    }
+
     pub(crate) fn take_saved_approval(&self) -> Option<SavedApproval> {
         self.state.saved_approval.lock().take()
     }

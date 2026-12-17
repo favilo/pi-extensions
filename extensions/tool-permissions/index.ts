@@ -99,6 +99,7 @@ import {
   createPromptInteraction,
   isNativePromptQueueLoaded,
   presentBoundPrompt,
+  type PresentedPermissionResult,
   type PromptInputAction,
   type PromptInteraction,
   type PromptQueueResult,
@@ -798,7 +799,7 @@ async function presentScrollablePermission(
   previewText?: string,
   activation?: NativeReviewActivation,
   requestReference?: string,
-): Promise<PermissionResult> {
+): Promise<PresentedPermissionResult> {
   const callReference = toolCallId
     ? permissionCallReference(toolCallId)
     : (requestReference ??
@@ -1197,15 +1198,9 @@ async function presentScrollablePermission(
                   return steeringEditor.getValue();
                 },
                 finish: done,
-                saveReviewed: (request) =>
-                  saveReviewedRule(
-                    request.intent,
-                    request.scope,
-                    undefined,
-                    request.intent === "steering"
-                      ? request.steering
-                      : undefined,
-                  ),
+                saveReviewed: ({ intent, scope }) => {
+                  savePattern(intent, scope);
+                },
                 saveSubcommands,
                 editRule,
               }
@@ -1389,7 +1384,9 @@ async function askScrollablePermission(
         identity,
         decision: result.decision,
       });
-      return result;
+      return "allowed" in result
+        ? result
+        : { allowed: false, decision: "deny" };
     } catch (error) {
       logSubagentDebug("permission-queue-error", {
         identity,

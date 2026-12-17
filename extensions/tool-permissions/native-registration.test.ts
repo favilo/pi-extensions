@@ -653,7 +653,6 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
               },
             );
             assert.equal(saved.outcome, "allow_current");
-            return true;
           },
           saveSubcommands: () => assert.fail("unexpected subcommand save"),
           editRule: () => assert.fail("unexpected editor launch"),

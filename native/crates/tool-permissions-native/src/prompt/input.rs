@@ -75,12 +75,13 @@ type Dispatch = FnArgs<(PromptInputAction, String, bool)>;
 #[napi(string_enum = "snake_case")]
 pub enum KeyDecision {
     AllowOnce,
+    AllowPattern,
     Deny,
 }
 
 #[napi(object, object_from_js = false)]
 pub struct KeyVerdict {
-    pub allowed: bool,
+    pub allowed: Option<bool>,
     pub decision: KeyDecision,
     pub steering: Option<String>,
 }
@@ -170,7 +171,7 @@ impl ActivatedHost {
         match action {
             ActivatedAction::Verdict(decision, _) => {
                 self.finish.borrow_back(env)?.call(KeyVerdict {
-                    allowed: matches!(decision, KeyDecision::AllowOnce),
+                    allowed: Some(matches!(decision, KeyDecision::AllowOnce)),
                     decision,
                     steering,
                 })
@@ -247,7 +248,21 @@ impl InputHost {
         } else {
             None
         };
-        if self.active(*env, interaction)? {
+        if !self.active(*env, interaction)? {
+            return Ok(true);
+        }
+        if let ActivatedAction::SaveReviewed(scope, _) = action {
+            // This attempt must produce its own current-review receipt.
+            interaction.take_saved_approval();
+            activated.apply(env, action, steering.clone())?;
+            if interaction.has_saved_approval_in(scope) && self.active(*env, interaction)? {
+                activated.finish.borrow_back(env)?.call(KeyVerdict {
+                    allowed: None,
+                    decision: KeyDecision::AllowPattern,
+                    steering,
+                })?;
+            }
+        } else {
             activated.apply(env, action, steering)?;
         }
         Ok(true)

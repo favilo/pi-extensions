@@ -123,7 +123,13 @@ tasks:
       into typed operations (RED 8ffdc870). TypeScript retains Pi notifications,
       editor launch, and compatibility dispatch. CI checks, the full suite
       (46 Rust and 508 TypeScript passed, 1 skipped), and both installed-Pi
-      smokes passed. Story traceability and story-tag coverage were skipped by user-directed
+      smokes passed. Activated quick and steered saves now complete in Rust only
+      after the key action produces a fresh save receipt in the selected scope
+      (RED 6c392c09). TypeScript invokes persistence and displays notifications;
+      it no longer constructs approval for these keys. CI checks, the full
+      suite, the lifecycle smoke, and two preview smoke runs passed after fixing
+      the fixture to ignore background completion messages as new tool requests.
+      Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.
   - id: 4

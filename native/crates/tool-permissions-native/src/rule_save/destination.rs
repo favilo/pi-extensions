@@ -7,7 +7,7 @@ use pi_api::{NodeFileSystem, ProjectConfig};
 const POLICY_FILE: &str = "permissions.toml";
 
 #[napi(string_enum = "snake_case")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyScope {
     User,
     Project,

@@ -4,6 +4,7 @@ import type {
   TuiController,
 } from "./index.ts";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
+import type { NativeReviewIntent } from "./native-registration-loader.ts";
 import type { NativeNodeHost } from "./node-host.ts";
 import type { NativeProjectConfig } from "./pi-project-config.ts";
 import {
@@ -108,6 +109,8 @@ type PromptKeys = {
   subcommands: boolean;
 };
 
+export type PresentedPermissionResult = PermissionResult | NativeReviewIntent;
+
 type PromptInputHost = {
   decode(data: string): PromptKeys;
   editorMode(): SteeringEditorMode;
@@ -116,7 +119,7 @@ type PromptInputHost = {
   /** Activated reviews use typed effects instead of legacy policy dispatch. */
   activated?: {
     steeringText(focused: boolean): string;
-    finish(outcome: PermissionResult): void;
+    finish(outcome: PresentedPermissionResult): void;
     saveReviewed(
       request:
         | { intent: "review"; scope: PolicyScope }
@@ -153,7 +156,7 @@ type PromptSetup = (
   tui: TuiController,
   theme: unknown,
   keybindings: unknown,
-  finish: (result: PermissionResult) => void,
+  finish: (result: PresentedPermissionResult) => void,
 ) => PromptBindings;
 
 export type PromptInteraction = {
@@ -162,7 +165,7 @@ export type PromptInteraction = {
     setup: PromptSetup,
     cancelled: () => boolean,
     subscribeCancellation?: (cancel: () => void) => () => void,
-  ): Promise<PermissionResult>;
+  ): Promise<PresentedPermissionResult>;
   createInputHandler(host: PromptInputHost): (data: string) => void;
   createRenderer(
     model: PromptRenderModel,
@@ -302,28 +305,30 @@ export function createPromptInteraction(
       try {
         if (!open || cancelled()) return cancellation;
         if (!ui.custom) throw new Error("Custom Pi UI is unavailable.");
-        return await ui.custom<PermissionResult>((tui, theme, keys, finish) => {
-          if (!open || cancelled()) {
-            open = false;
-            finish(cancellation);
-            return { render: () => [], invalidate() {} };
-          }
-          const complete = (outcome: PermissionResult): void => {
-            if (!open) return;
-            open = false;
-            finish(outcome);
-          };
-          unsubscribe = subscribeCancellation?.(() => complete(cancellation));
-          if (!open || cancelled()) {
-            complete(cancellation);
-            return { render: () => [], invalidate() {} };
-          }
-          return {
-            ...setup(tui, theme, keys, complete),
-            focused: false,
-            invalidate() {},
-          };
-        });
+        return await ui.custom<PresentedPermissionResult>(
+          (tui, theme, keys, finish) => {
+            if (!open || cancelled()) {
+              open = false;
+              finish(cancellation);
+              return { render: () => [], invalidate() {} };
+            }
+            const complete = (outcome: PresentedPermissionResult): void => {
+              if (!open) return;
+              open = false;
+              finish(outcome);
+            };
+            unsubscribe = subscribeCancellation?.(() => complete(cancellation));
+            if (!open || cancelled()) {
+              complete(cancellation);
+              return { render: () => [], invalidate() {} };
+            }
+            return {
+              ...setup(tui, theme, keys, complete),
+              focused: false,
+              invalidate() {},
+            };
+          },
+        );
       } finally {
         open = false;
         unsubscribe?.();
