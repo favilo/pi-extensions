@@ -2,7 +2,9 @@ use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, JsObjectValue, Object
 use napi::{Env, Result};
 use napi_derive::napi;
 
-use super::interaction::{PromptInteraction, SteeringEditorMode, SteeringNavigation};
+use super::interaction::{
+    PromptInteraction, SteeringAction, SteeringEditorMode, SteeringNavigation,
+};
 
 #[derive(Clone, Copy)]
 struct PromptKeys(u16);
@@ -68,11 +70,43 @@ pub enum PromptInputAction {
 
 type Dispatch = FnArgs<(PromptInputAction, String, bool)>;
 
+#[napi(string_enum = "snake_case")]
+pub enum KeyDecision {
+    AllowOnce,
+    Deny,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct KeyVerdict {
+    pub allowed: bool,
+    pub decision: KeyDecision,
+    pub steering: Option<String>,
+}
+
+struct VerdictHost {
+    steering_text: FunctionRef<bool, String>,
+    finish: FunctionRef<KeyVerdict, ()>,
+}
+
+impl VerdictHost {
+    fn from_host(host: Object) -> Result<Self> {
+        Ok(Self {
+            steering_text: host
+                .get_named_property::<Function<bool, String>>("steeringText")?
+                .create_ref()?,
+            finish: host
+                .get_named_property::<Function<KeyVerdict, ()>>("finish")?
+                .create_ref()?,
+        })
+    }
+}
+
 struct InputHost {
     decode: FunctionRef<String, Object<'static>>,
     editor_mode: FunctionRef<(), SteeringEditorMode>,
     cancelled: FunctionRef<(), bool>,
     dispatch: FunctionRef<Dispatch, ()>,
+    verdict: Option<VerdictHost>,
 }
 
 impl InputHost {
@@ -90,12 +124,70 @@ impl InputHost {
             dispatch: host
                 .get_named_property::<Function<Dispatch, ()>>("dispatch")?
                 .create_ref()?,
+            verdict: host
+                .get::<Object>("verdict")?
+                .map(VerdictHost::from_host)
+                .transpose()?,
         })
     }
 
     fn active(&self, env: Env, interaction: &PromptInteraction) -> Result<bool> {
         Ok(interaction.is_open() && !self.cancelled.borrow_back(&env)?.call(())?)
     }
+
+    fn finish_verdict(
+        &self,
+        env: &Env,
+        interaction: &PromptInteraction,
+        action: &PromptInputAction,
+        focused: bool,
+    ) -> Result<bool> {
+        use PromptInputAction::{Allow, Deny, SteerAllow, SteerDeny};
+        let Some(verdict) = &self.verdict else {
+            return Ok(false);
+        };
+        let (allowed, steered) = match action {
+            Allow => (true, false),
+            Deny => (false, false),
+            SteerAllow => (true, true),
+            SteerDeny => (false, true),
+            _ => return Ok(false),
+        };
+        let steering = if steered {
+            let text = verdict.steering_text.borrow_back(env)?.call(focused)?;
+            let action = if allowed {
+                SteeringAction::Allow
+            } else {
+                SteeringAction::Deny
+            };
+            let Some(submission) =
+                interaction.steering_submission(action, trim_editor_text(&text).to_owned())
+            else {
+                return Ok(true);
+            };
+            submission.message
+        } else {
+            None
+        };
+        if self.active(*env, interaction)? {
+            let decision = if allowed {
+                KeyDecision::AllowOnce
+            } else {
+                KeyDecision::Deny
+            };
+            verdict.finish.borrow_back(env)?.call(KeyVerdict {
+                allowed,
+                decision,
+                steering,
+            })?;
+        }
+        Ok(true)
+    }
+}
+
+fn trim_editor_text(text: &str) -> &str {
+    // Preserve JavaScript String.trim semantics for the Pi editor adapter.
+    text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
 pub(crate) fn create<'env>(
@@ -131,7 +223,9 @@ pub(crate) fn create<'env>(
                 .this::<Object>()?
                 .get_named_property::<bool>("focused")
                 .unwrap_or(false);
-            if !host.active(*ctx.env, &interaction)? {
+            if !host.active(*ctx.env, &interaction)?
+                || host.finish_verdict(ctx.env, &interaction, &action, focused)?
+            {
                 return Ok(());
             }
             host.dispatch

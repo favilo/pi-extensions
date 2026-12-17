@@ -114,6 +114,11 @@ tasks:
       Custom cancellation, queued reviews, and confirmations share one typed
       argument-binding helper. CI checks, the full suite (46 Rust and 506
       TypeScript passed, 1 skipped), and both installed-Pi smokes passed.
+      Activated allow-once and deny keys now complete in Rust, including
+      steering validation, without dispatching these actions to TypeScript
+      (RED be5eb63f). Rule-save actions and compatibility dispatch are unchanged.
+      CI checks, the full suite (46 Rust and 507 TypeScript passed, 1 skipped),
+      and both installed-Pi smokes passed.
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.

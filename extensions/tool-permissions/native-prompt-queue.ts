@@ -112,6 +112,11 @@ type PromptInputHost = {
   editorMode(): SteeringEditorMode;
   cancelled(): boolean;
   dispatch(action: PromptInputAction, data: string, focused: boolean): void;
+  /** Activated reviews finish native verdicts without legacy policy dispatch. */
+  verdict?: {
+    steeringText(focused: boolean): string;
+    finish(outcome: PermissionResult): void;
+  };
 };
 
 type PromptRenderModel = {
