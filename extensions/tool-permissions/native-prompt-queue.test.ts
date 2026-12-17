@@ -136,6 +136,55 @@ test("WASM settles an activated steering denial without dispatching a policy act
   assert.deepEqual(actions, []);
 });
 
+test("WASM resolves activated rule keys to typed operations without legacy dispatch", () => {
+  const prompt = createPromptInteraction(1);
+  const effects: Array<[string, ...unknown[]]> = [];
+  let editorText = "  ";
+  const host = {
+    decode: (key: string) => ({
+      expand: false,
+      tab: false,
+      escape: false,
+      approve: false,
+      deny: false,
+      saveUser: key === "user-save",
+      saveProject: key === "project-save",
+      editUserRule: key === "user-edit",
+      editProjectRule: false,
+      subcommands: false,
+    }),
+    editorMode: () => "plain" as const,
+    cancelled: () => false,
+    dispatch: (action: string) => effects.push(["legacy", action]),
+    activated: {
+      steeringText: () => editorText,
+      finish: (outcome: unknown) => effects.push(["finish", outcome]),
+      saveReviewed: (...args: unknown[]) => effects.push(["reviewed", ...args]),
+      saveSubcommands: (scope: string) => effects.push(["subcommands", scope]),
+      editRule: (scope: string) => effects.push(["edit", scope]),
+    },
+  };
+  const input = prompt.createInputHandler(host);
+
+  input("project-save");
+  prompt.openSubcommands();
+  input("user-save");
+  prompt.closeSubcommands();
+  input("user-edit");
+  prompt.endRuleEdit();
+  prompt.navigateSteering("tab", "plain");
+  input("user-save"); // Blank steering must not save a rule.
+  editorText = "  keep the output short  ";
+  input("user-save");
+
+  assert.deepEqual(effects, [
+    ["reviewed", "review", "project", undefined],
+    ["subcommands", "user"],
+    ["edit", "user"],
+    ["reviewed", "steering", "user", "keep the output short"],
+  ]);
+});
+
 test("a WASM review save persists the rule before allowing the current call", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-wasm-review-save-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
