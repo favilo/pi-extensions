@@ -14,6 +14,7 @@ import {
   PromptQueueDecision,
   presentBoundPrompt,
   createPromptInteraction,
+  type PromptInteraction,
 } from "./native-prompt-queue.ts";
 import {
   bundledNativePackagePath,
@@ -56,6 +57,54 @@ test("the WASM custom presenter finishes the Pi prompt only once", async () => {
 
   assert.deepEqual(outcome, { allowed: false, decision: "deny" });
   assert.deepEqual(completedWhileOpen, [false]);
+});
+
+test("the WASM custom presenter cancels an open prompt and removes its subscription", async () => {
+  type Present = PromptInteraction["presentCustom"];
+  type CancellationBinding = (abort: () => void) => () => void;
+  const native = requireNativePackage(bundledNativePackagePath()) as {
+    PromptInteraction: new (count: number) => {
+      presentCustom(
+        ...args: [...Parameters<Present>, CancellationBinding]
+      ): ReturnType<Present>;
+    };
+  };
+  const prompt = new native.PromptInteraction(0);
+  const signal = new AbortController();
+  let released = false;
+  const outcome = await prompt.presentCustom(
+    {
+      confirm: async () => false,
+      custom(factory) {
+        return new Promise((resolve) => {
+          const component = factory(
+            { requestRender() {}, stop() {}, start() {} },
+            {},
+            {},
+            resolve,
+          ) as VisiblePrompt;
+          signal.abort();
+          // A stale UI event must not replace the cancellation.
+          component.handleInput("deny");
+        });
+      },
+    },
+    (_tui, _theme, _keys, finish) => ({
+      render: () => [],
+      handleInput: () => finish({ allowed: false, decision: "deny" }),
+    }),
+    () => signal.signal.aborted,
+    (abort) => {
+      signal.signal.addEventListener("abort", abort);
+      return () => {
+        signal.signal.removeEventListener("abort", abort);
+        released = true;
+      };
+    },
+  );
+
+  assert.deepEqual(outcome, { allowed: false, decision: "cancel" });
+  assert.equal(released, true);
 });
 
 test("a WASM review save persists the rule before allowing the current call", (t) => {
