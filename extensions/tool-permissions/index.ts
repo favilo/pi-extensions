@@ -1190,13 +1190,24 @@ async function presentScrollablePermission(
           editorMode,
           cancelled: () => signal.aborted,
           dispatch,
-          verdict: activation
+          activated: activation
             ? {
                 steeringText(focused) {
                   steeringEditor.focused = focused;
                   return steeringEditor.getValue();
                 },
                 finish: done,
+                saveReviewed: (request) =>
+                  saveReviewedRule(
+                    request.intent,
+                    request.scope,
+                    undefined,
+                    request.intent === "steering"
+                      ? request.steering
+                      : undefined,
+                  ),
+                saveSubcommands,
+                editRule,
               }
             : undefined,
         });

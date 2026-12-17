@@ -64,9 +64,10 @@ type RuleSaveOutcome =
   | "no_selection"
   | "allow_current"
   | "saved_for_future";
+type PolicyScope = "user" | "project";
 type PromptRuleSaveRequest = {
   cwd: string;
-  scope: "user" | "project";
+  scope: PolicyScope;
   tool: string;
   ruleJson?: string;
   subcommands?: string[];
@@ -112,10 +113,17 @@ type PromptInputHost = {
   editorMode(): SteeringEditorMode;
   cancelled(): boolean;
   dispatch(action: PromptInputAction, data: string, focused: boolean): void;
-  /** Activated reviews finish native verdicts without legacy policy dispatch. */
-  verdict?: {
+  /** Activated reviews use typed effects instead of legacy policy dispatch. */
+  activated?: {
     steeringText(focused: boolean): string;
     finish(outcome: PermissionResult): void;
+    saveReviewed(
+      request:
+        | { intent: "review"; scope: PolicyScope }
+        | { intent: "steering"; scope: PolicyScope; steering: string },
+    ): void;
+    saveSubcommands(scope: PolicyScope): void;
+    editRule(scope: PolicyScope): void;
   };
 };
 

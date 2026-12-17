@@ -5,6 +5,7 @@ use napi_derive::napi;
 use super::interaction::{
     PromptInteraction, SteeringAction, SteeringEditorMode, SteeringNavigation,
 };
+use crate::rule_save::destination::PolicyScope;
 
 #[derive(Clone, Copy)]
 struct PromptKeys(u16);
@@ -51,6 +52,7 @@ impl PromptKeys {
 }
 
 #[napi(string_enum = "snake_case")]
+#[derive(Clone, Copy)]
 pub enum PromptInputAction {
     Redraw,
     ForwardToEditor,
@@ -83,12 +85,67 @@ pub struct KeyVerdict {
     pub steering: Option<String>,
 }
 
-struct VerdictHost {
-    steering_text: FunctionRef<bool, String>,
-    finish: FunctionRef<KeyVerdict, ()>,
+enum ActivatedAction {
+    Verdict(KeyDecision, Option<SteeringAction>),
+    SaveReviewed(PolicyScope, Option<SteeringAction>),
+    SaveSubcommands(PolicyScope),
+    EditRule(PolicyScope),
 }
 
-impl VerdictHost {
+impl ActivatedAction {
+    fn from_input(action: PromptInputAction) -> Option<Self> {
+        use PolicyScope::{Project, User};
+        use PromptInputAction as Key;
+        use SteeringAction as Steer;
+        Some(match action {
+            Key::Allow => Self::Verdict(KeyDecision::AllowOnce, None),
+            Key::Deny => Self::Verdict(KeyDecision::Deny, None),
+            Key::SteerAllow => Self::Verdict(KeyDecision::AllowOnce, Some(Steer::Allow)),
+            Key::SteerDeny => Self::Verdict(KeyDecision::Deny, Some(Steer::Deny)),
+            Key::SaveUser => Self::SaveReviewed(User, None),
+            Key::SaveProject => Self::SaveReviewed(Project, None),
+            Key::SteerSaveUser => Self::SaveReviewed(User, Some(Steer::SaveUser)),
+            Key::SteerSaveProject => Self::SaveReviewed(Project, Some(Steer::SaveProject)),
+            Key::SaveSubcommandsUser => Self::SaveSubcommands(User),
+            Key::SaveSubcommandsProject => Self::SaveSubcommands(Project),
+            Key::EditUserRule => Self::EditRule(User),
+            Key::EditProjectRule => Self::EditRule(Project),
+            Key::Redraw | Key::ForwardToEditor => return None,
+        })
+    }
+
+    fn take_steering_action(&mut self) -> Option<SteeringAction> {
+        match self {
+            Self::Verdict(_, action) | Self::SaveReviewed(_, action) => action.take(),
+            Self::SaveSubcommands(_) | Self::EditRule(_) => None,
+        }
+    }
+}
+
+#[napi(
+    discriminant = "intent",
+    discriminant_case = "snake_case",
+    object_from_js = false
+)]
+pub enum SaveReviewed {
+    Review {
+        scope: PolicyScope,
+    },
+    Steering {
+        scope: PolicyScope,
+        steering: String,
+    },
+}
+
+struct ActivatedHost {
+    steering_text: FunctionRef<bool, String>,
+    finish: FunctionRef<KeyVerdict, ()>,
+    save_reviewed: FunctionRef<SaveReviewed, ()>,
+    save_subcommands: FunctionRef<PolicyScope, ()>,
+    edit_rule: FunctionRef<PolicyScope, ()>,
+}
+
+impl ActivatedHost {
     fn from_host(host: Object) -> Result<Self> {
         Ok(Self {
             steering_text: host
@@ -97,7 +154,39 @@ impl VerdictHost {
             finish: host
                 .get_named_property::<Function<KeyVerdict, ()>>("finish")?
                 .create_ref()?,
+            save_reviewed: host
+                .get_named_property::<Function<SaveReviewed, ()>>("saveReviewed")?
+                .create_ref()?,
+            save_subcommands: host
+                .get_named_property::<Function<PolicyScope, ()>>("saveSubcommands")?
+                .create_ref()?,
+            edit_rule: host
+                .get_named_property::<Function<PolicyScope, ()>>("editRule")?
+                .create_ref()?,
         })
+    }
+
+    fn apply(&self, env: &Env, action: ActivatedAction, steering: Option<String>) -> Result<()> {
+        match action {
+            ActivatedAction::Verdict(decision, _) => {
+                self.finish.borrow_back(env)?.call(KeyVerdict {
+                    allowed: matches!(decision, KeyDecision::AllowOnce),
+                    decision,
+                    steering,
+                })
+            }
+            ActivatedAction::SaveReviewed(scope, _) => {
+                let request = match steering {
+                    Some(steering) => SaveReviewed::Steering { scope, steering },
+                    None => SaveReviewed::Review { scope },
+                };
+                self.save_reviewed.borrow_back(env)?.call(request)
+            }
+            ActivatedAction::SaveSubcommands(scope) => {
+                self.save_subcommands.borrow_back(env)?.call(scope)
+            }
+            ActivatedAction::EditRule(scope) => self.edit_rule.borrow_back(env)?.call(scope),
+        }
     }
 }
 
@@ -106,7 +195,7 @@ struct InputHost {
     editor_mode: FunctionRef<(), SteeringEditorMode>,
     cancelled: FunctionRef<(), bool>,
     dispatch: FunctionRef<Dispatch, ()>,
-    verdict: Option<VerdictHost>,
+    activated: Option<ActivatedHost>,
 }
 
 impl InputHost {
@@ -124,9 +213,9 @@ impl InputHost {
             dispatch: host
                 .get_named_property::<Function<Dispatch, ()>>("dispatch")?
                 .create_ref()?,
-            verdict: host
-                .get::<Object>("verdict")?
-                .map(VerdictHost::from_host)
+            activated: host
+                .get::<Object>("activated")?
+                .map(ActivatedHost::from_host)
                 .transpose()?,
         })
     }
@@ -135,33 +224,22 @@ impl InputHost {
         Ok(interaction.is_open() && !self.cancelled.borrow_back(&env)?.call(())?)
     }
 
-    fn finish_verdict(
+    fn apply_activated(
         &self,
         env: &Env,
         interaction: &PromptInteraction,
-        action: &PromptInputAction,
+        action: PromptInputAction,
         focused: bool,
     ) -> Result<bool> {
-        use PromptInputAction::{Allow, Deny, SteerAllow, SteerDeny};
-        let Some(verdict) = &self.verdict else {
+        let (Some(activated), Some(mut action)) =
+            (&self.activated, ActivatedAction::from_input(action))
+        else {
             return Ok(false);
         };
-        let (allowed, steered) = match action {
-            Allow => (true, false),
-            Deny => (false, false),
-            SteerAllow => (true, true),
-            SteerDeny => (false, true),
-            _ => return Ok(false),
-        };
-        let steering = if steered {
-            let text = verdict.steering_text.borrow_back(env)?.call(focused)?;
-            let action = if allowed {
-                SteeringAction::Allow
-            } else {
-                SteeringAction::Deny
-            };
-            let Some(submission) =
-                interaction.steering_submission(action, trim_editor_text(&text).to_owned())
+        let steering = if let Some(steering_action) = action.take_steering_action() {
+            let text = activated.steering_text.borrow_back(env)?.call(focused)?;
+            let Some(submission) = interaction
+                .steering_submission(steering_action, trim_editor_text(&text).to_owned())
             else {
                 return Ok(true);
             };
@@ -170,16 +248,7 @@ impl InputHost {
             None
         };
         if self.active(*env, interaction)? {
-            let decision = if allowed {
-                KeyDecision::AllowOnce
-            } else {
-                KeyDecision::Deny
-            };
-            verdict.finish.borrow_back(env)?.call(KeyVerdict {
-                allowed,
-                decision,
-                steering,
-            })?;
+            activated.apply(env, action, steering)?;
         }
         Ok(true)
     }
@@ -224,7 +293,7 @@ pub(crate) fn create<'env>(
                 .get_named_property::<bool>("focused")
                 .unwrap_or(false);
             if !host.active(*ctx.env, &interaction)?
-                || host.finish_verdict(ctx.env, &interaction, &action, focused)?
+                || host.apply_activated(ctx.env, &interaction, action, focused)?
             {
                 return Ok(());
             }

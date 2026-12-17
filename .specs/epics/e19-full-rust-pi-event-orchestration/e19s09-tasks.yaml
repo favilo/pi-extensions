@@ -118,8 +118,12 @@ tasks:
       steering validation, without dispatching these actions to TypeScript
       (RED be5eb63f). Rule-save actions and compatibility dispatch are unchanged.
       CI checks, the full suite (46 Rust and 507 TypeScript passed, 1 skipped),
-      and both installed-Pi smokes passed.
-      Story traceability and story-tag coverage were skipped by user-directed
+      and both installed-Pi smokes passed. Rust now also resolves activated quick
+      and steered saves, future-only subcommand saves, and rule-editor scope
+      into typed operations (RED 8ffdc870). TypeScript retains Pi notifications,
+      editor launch, and compatibility dispatch. CI checks, the full suite
+      (46 Rust and 508 TypeScript passed, 1 skipped), and both installed-Pi
+      smokes passed. Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.
   - id: 4

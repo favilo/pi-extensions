@@ -121,9 +121,12 @@ test("WASM settles an activated steering denial without dispatching a policy act
     editorMode: () => "plain" as const,
     cancelled: () => false,
     dispatch: (action: string) => actions.push(action),
-    verdict: {
+    activated: {
       steeringText: () => "  choose another file  ",
       finish: (outcome: unknown) => verdicts.push(outcome),
+      saveReviewed: () => assert.fail("unexpected reviewed save"),
+      saveSubcommands: () => assert.fail("unexpected subcommand save"),
+      editRule: () => assert.fail("unexpected editor launch"),
     },
   };
 
@@ -159,7 +162,7 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
     activated: {
       steeringText: () => editorText,
       finish: (outcome: unknown) => effects.push(["finish", outcome]),
-      saveReviewed: (...args: unknown[]) => effects.push(["reviewed", ...args]),
+      saveReviewed: (request: unknown) => effects.push(["reviewed", request]),
       saveSubcommands: (scope: string) => effects.push(["subcommands", scope]),
       editRule: (scope: string) => effects.push(["edit", scope]),
     },
@@ -178,10 +181,13 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
   input("user-save");
 
   assert.deepEqual(effects, [
-    ["reviewed", "review", "project", undefined],
+    ["reviewed", { intent: "review", scope: "project" }],
     ["subcommands", "user"],
     ["edit", "user"],
-    ["reviewed", "steering", "user", "keep the output short"],
+    [
+      "reviewed",
+      { intent: "steering", scope: "user", steering: "keep the output short" },
+    ],
   ]);
 });
 
