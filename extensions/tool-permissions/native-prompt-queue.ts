@@ -129,7 +129,10 @@ type PromptInputHost = {
         result: PromptRuleSaveResult,
       ): void;
     };
-    editRule(scope: PolicyScope): Promise<string | undefined>;
+    editor: {
+      launch(path: string): Promise<boolean>;
+      report(message: string, level: "warning" | "error"): void;
+    };
   };
 };
 

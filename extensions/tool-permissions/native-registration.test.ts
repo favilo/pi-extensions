@@ -687,7 +687,10 @@ test("a registered save key writes through NodeHost without a TypeScript persist
           finish: (verdict: NativeReviewIntent) => {
             outcome = verdict;
           },
-          editRule: () => assert.fail("unexpected editor launch"),
+          editor: {
+            launch: () => assert.fail("unexpected editor launch"),
+            report: (message: string) => assert.fail(message),
+          },
           persistence: {
             nodeHost,
             projectConfig: {
@@ -768,7 +771,6 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
               result: { outcome: string },
             ) => saveNotices.push([intent, scope, result.outcome]),
           },
-          editRule: async () => undefined,
           editor: {
             async launch(path: string) {
               openedFiles.push(path);

@@ -1,15 +1,16 @@
 use napi::bindgen_prelude::{
     FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
 };
-use napi::{Env, Result};
+use napi::{Env, JsValue, Result};
 use napi_derive::napi;
 use pi_api::{NodeHost, ProjectConfig};
 use std::rc::Rc;
 
 use super::interaction::{
-    PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, RuleSaveOutcome, SteeringAction,
-    SteeringEditorMode, SteeringNavigation,
+    PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, SteeringAction, SteeringEditorMode,
+    SteeringNavigation,
 };
+use super::rule_editor::{EditedRule, RuleEditorFile, trim_editor_text};
 use crate::rule_save::destination::PolicyScope;
 
 #[derive(Clone, Copy)]
@@ -181,11 +182,43 @@ impl RulePersistence {
     }
 }
 
+#[napi(string_enum = "snake_case")]
+pub enum EditorNoticeLevel {
+    Warning,
+    Error,
+}
+
+type EditorNotice = FnArgs<(String, EditorNoticeLevel)>;
+
+struct RuleEditorHost {
+    launch: FunctionRef<String, PromiseRaw<'static, bool>>,
+    report: FunctionRef<EditorNotice, ()>,
+}
+
+impl RuleEditorHost {
+    fn from_host(host: Object) -> Result<Self> {
+        Ok(Self {
+            launch: host
+                .get_named_property::<Function<String, PromiseRaw<'static, bool>>>("launch")?
+                .create_ref()?,
+            report: host
+                .get_named_property::<Function<EditorNotice, ()>>("report")?
+                .create_ref()?,
+        })
+    }
+
+    fn report(&self, env: &Env, message: String, level: EditorNoticeLevel) -> Result<()> {
+        self.report
+            .borrow_back(env)?
+            .call(FnArgs::from((message, level)))
+    }
+}
+
 struct ActivatedHost {
     steering_text: FunctionRef<bool, String>,
     finish: FunctionRef<KeyVerdict, ()>,
     persistence: RulePersistence,
-    edit_rule: FunctionRef<PolicyScope, PromiseRaw<'static, Option<String>>>,
+    editor: RuleEditorHost,
 }
 
 impl ActivatedHost {
@@ -198,11 +231,7 @@ impl ActivatedHost {
                 .get_named_property::<Function<KeyVerdict, ()>>("finish")?
                 .create_ref()?,
             persistence: RulePersistence::from_host(host.get_named_property("persistence")?)?,
-            edit_rule: host
-                .get_named_property::<Function<PolicyScope, PromiseRaw<'static, Option<String>>>>(
-                    "editRule",
-                )?
-                .create_ref()?,
+            editor: RuleEditorHost::from_host(host.get_named_property("editor")?)?,
         })
     }
 }
@@ -338,76 +367,127 @@ impl InputHost {
         activated: &ActivatedHost,
         scope: PolicyScope,
     ) -> Result<()> {
-        let pending = activated
-            .edit_rule
-            .borrow_back(env)
-            .and_then(|edit| edit.call(scope));
-        let scheduled =
-            pending.and_then(|pending| self.handle_editor_return(pending, interaction, scope));
-        if scheduled.is_err() {
+        let Some(buffer) = interaction.rule_editor_buffer(scope) else {
             interaction.end_rule_edit();
+            return Ok(());
+        };
+        let fs = activated.persistence.node.file_system();
+        let file = match RuleEditorFile::create(env, fs, buffer) {
+            Ok(file) => Rc::new(file),
+            Err(error) => {
+                interaction.end_rule_edit();
+                return activated
+                    .editor
+                    .report(env, error.reason, EditorNoticeLevel::Error);
+            }
+        };
+        let scheduled = self.active(*env, interaction).and_then(|active| {
+            if !active {
+                file.remove(env, fs);
+                interaction.end_rule_edit();
+                return Ok(());
+            }
+            let launched = activated
+                .editor
+                .launch
+                .borrow_back(env)?
+                .call(file.path.clone())?;
+            self.handle_editor_return(launched, interaction, scope, Rc::clone(&file))
+        });
+        if let Err(error) = scheduled {
+            file.remove(env, fs);
+            interaction.end_rule_edit();
+            return activated
+                .editor
+                .report(env, error.reason, EditorNoticeLevel::Error);
         }
-        scheduled
+        Ok(())
     }
 
     fn handle_editor_return(
         self: &Rc<Self>,
-        pending: PromiseRaw<'static, Option<String>>,
+        pending: PromiseRaw<'static, bool>,
         interaction: &PromptInteraction,
         scope: PolicyScope,
+        file: Rc<RuleEditorFile>,
     ) -> Result<()> {
         let saving = Rc::clone(self);
         let editing = interaction.clone();
+        let read_file = Rc::clone(&file);
+        let cleanup = Rc::clone(self);
         let finished = interaction.clone();
         let reporting = Rc::clone(self);
         let report_target = interaction.clone();
         let mut saved = pending.then(move |reply| {
-            if let (Some(activated), Some(rule)) = (&saving.activated, reply.value)
-                && saving.active(reply.env, &editing)?
-            {
-                editing.take_saved_approval();
-                activated.persistence.save(
-                    &reply.env,
-                    &editing,
-                    RuleSaveIntent::Edited,
-                    scope,
-                    Some(rule),
-                )?;
-                saving.complete_saved_review(&reply.env, &editing, activated, scope, None)?;
+            if reply.value && saving.active(reply.env, &editing)? {
+                saving.save_edited_file(&reply.env, &editing, scope, &read_file)?;
             }
             Ok(())
         })?;
         saved
-            .finally(move |_| {
+            .finally(move |env| {
+                if let Some(activated) = &cleanup.activated {
+                    file.remove(&env, activated.persistence.node.file_system());
+                }
                 finished.end_rule_edit();
                 Ok(())
             })?
-            .catch(
-                move |failure: napi::bindgen_prelude::CallbackContext<Unknown<'static>>| {
-                    if let Some(activated) = &reporting.activated
-                        && matches!(reporting.active(failure.env, &report_target), Ok(true))
-                    {
-                        let _ = activated.persistence.report(
-                            &failure.env,
-                            RuleSaveIntent::Edited,
-                            scope,
-                            PromptRuleSaveResult {
-                                outcome: RuleSaveOutcome::Failed,
-                                destination: None,
-                                count: 0,
-                            },
-                        );
-                    }
-                    Ok(())
-                },
-            )?;
+            .catch::<Unknown<'static>, (), _>(move |failure| {
+                if let Some(activated) = &reporting.activated
+                    && matches!(reporting.active(failure.env, &report_target), Ok(true))
+                {
+                    let message = failure
+                        .value
+                        .coerce_to_string()
+                        .and_then(napi::JsString::into_utf8)
+                        .and_then(napi::JsStringUtf8::into_owned)
+                        .unwrap_or_else(|_| {
+                            "Could not read the edited permission rule.".to_owned()
+                        });
+                    let _ =
+                        activated
+                            .editor
+                            .report(&failure.env, message, EditorNoticeLevel::Error);
+                }
+                Ok(())
+            })?;
         Ok(())
     }
-}
 
-fn trim_editor_text(text: &str) -> &str {
-    // Preserve JavaScript String.trim semantics for the Pi editor adapter.
-    text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+    fn save_edited_file(
+        &self,
+        env: &Env,
+        interaction: &PromptInteraction,
+        scope: PolicyScope,
+        file: &RuleEditorFile,
+    ) -> Result<()> {
+        let Some(activated) = &self.activated else {
+            return Ok(());
+        };
+        let rule = file.read(env, activated.persistence.node.file_system())?;
+        if !self.active(*env, interaction)? {
+            return Ok(());
+        }
+        match rule {
+            EditedRule::Rule(rule) => {
+                interaction.take_saved_approval();
+                activated.persistence.save(
+                    env,
+                    interaction,
+                    RuleSaveIntent::Edited,
+                    scope,
+                    Some(rule),
+                )?;
+                self.complete_saved_review(env, interaction, activated, scope, None)
+            }
+            EditedRule::IncompleteDraft => activated.editor.report(
+                env,
+                "Provide at least one regex and remove unused placeholders.".to_owned(),
+                EditorNoticeLevel::Warning,
+            ),
+            EditedRule::None => Ok(()),
+        }
+    }
 }
 
 pub(crate) fn create<'env>(

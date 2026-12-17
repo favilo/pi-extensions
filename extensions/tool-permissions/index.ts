@@ -751,6 +751,23 @@ async function launchExternalEditor(
   }
 }
 
+function editorPatternExamples(option: AllowPatternOption): string[] {
+  if (option.editOnly) {
+    return [
+      '# Example: one exact value for an argument named query: {"query":"^example$"}',
+    ];
+  }
+  if (option.toolName === "bash") {
+    return ['# Example: one exact command: {"command":"^pwd$"}'];
+  }
+  return [
+    "# Example: a parent folder and all files and folders beneath it:",
+    '# {"path":"^/path/to/parent(?:/|$)"}',
+    "# Example: one exact file (JSON requires two backslashes for a literal dot):",
+    String.raw`# {"path":"^/path/to/parent/notes\\.md$"}`,
+  ];
+}
+
 async function editPatternInExternalEditor(
   tui: TuiController,
   option: AllowPatternOption,
@@ -765,9 +782,10 @@ async function editPatternInExternalEditor(
           "# Keep at least one field; an empty allow rule is not saved here.",
         ]
       : ["# An empty object allows every invocation of the tool."]),
+    ...editorPatternExamples(option),
     `# Scope: ${scope === "project" ? "repo" : "user"}`,
     `# Tool: ${option.toolName}`,
-    `# Subject: ${option.subject}`,
+    `# Subject: ${option.subject.replaceAll("\n", "\n# ")}`,
     "",
     JSON.stringify(option.suggestedRule),
     "",
@@ -1225,14 +1243,9 @@ async function presentScrollablePermission(
                     else reportReviewedSave(intent, scope, result);
                   },
                 },
-                async editRule(scope) {
-                  const rule = await readEditedRule(scope);
-                  return rule &&
-                    interaction.isOpen() &&
-                    !signal.aborted &&
-                    acceptsEditedDraft(rule)
-                    ? JSON.stringify(rule)
-                    : undefined;
+                editor: {
+                  launch: (path) => launchExternalEditor(tui, path),
+                  report: (message, level) => ctx.ui.notify?.(message, level),
                 },
               }
             : undefined,

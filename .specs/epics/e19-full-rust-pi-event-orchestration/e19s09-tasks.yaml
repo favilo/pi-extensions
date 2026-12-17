@@ -141,6 +141,12 @@ tasks:
       CI checks and the full suite (46 Rust and 510 TypeScript passed, 1 skipped)
       passed. The lifecycle smoke passed, and the preview smoke passed on rerun
       after Pi left the final fixture command in its input editor.
+      Activated editor buffers are now drafted, written, read, parsed, and
+      removed in Rust (RED f6e62c07). The Pi adapter receives a path and returns
+      an editor exit result; it does not return edited JSON. Rule templates
+      include commented examples, with matcher coverage for parent-folder
+      boundaries. CI checks, the full suite (47 Rust and 510 TypeScript passed,
+      1 skipped), and both installed-Pi smokes passed.
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.

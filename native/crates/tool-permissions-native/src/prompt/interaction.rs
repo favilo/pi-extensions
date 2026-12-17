@@ -1,5 +1,6 @@
 use super::presenter::SubscribeCancellation;
 use super::renderer::PromptRenderModel;
+use super::rule_editor::RuleEditorBuffer;
 use super::rule_target::{RegisteredRule, RegisteredRuleSave, SaveInput};
 use crate::PromptQueueDecision;
 use crate::rule_save::destination::{PolicyScope, TargetError};
@@ -138,6 +139,14 @@ impl PromptInteraction {
 
     pub(crate) fn preview_review(&self) -> PreviewReview {
         PreviewReview(Arc::downgrade(&self.state))
+    }
+
+    pub(super) fn rule_editor_buffer(&self, scope: PolicyScope) -> Option<RuleEditorBuffer> {
+        self.state
+            .registered_rule
+            .as_ref()?
+            .rule
+            .editor_buffer(scope)
     }
 
     pub(crate) fn has_saved_approval(&self) -> bool {

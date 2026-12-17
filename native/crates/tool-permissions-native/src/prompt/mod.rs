@@ -4,6 +4,7 @@ mod interaction;
 mod presenter;
 mod queue;
 mod renderer;
+mod rule_editor;
 mod rule_target;
 
 pub(crate) use confirmation::{QueuedConfirmation, QueuedPrompt};

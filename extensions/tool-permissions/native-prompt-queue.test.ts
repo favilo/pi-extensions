@@ -135,7 +135,10 @@ test("WASM settles an activated steering denial without dispatching a policy act
         projectConfig: noRuleDestination,
         report: () => assert.fail("unexpected rule save"),
       },
-      editRule: () => assert.fail("unexpected editor launch"),
+      editor: {
+        launch: () => assert.fail("unexpected editor launch"),
+        report: (message: string) => assert.fail(message),
+      },
     },
   };
 
@@ -148,7 +151,7 @@ test("WASM settles an activated steering denial without dispatching a policy act
   assert.deepEqual(actions, []);
 });
 
-test("WASM resolves activated rule keys to typed operations without legacy dispatch", async () => {
+test("WASM resolves activated rule keys to typed operations without legacy dispatch", () => {
   const prompt = createPromptInteraction(1);
   const effects: Array<[string, ...unknown[]]> = [];
   let editorText = "  ";
@@ -177,9 +180,9 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
         report: (intent: string, scope: string, result: { outcome: string }) =>
           effects.push(["save", intent, scope, result.outcome]),
       },
-      async editRule(scope: string) {
-        effects.push(["edit", scope]);
-        return undefined;
+      editor: {
+        launch: () => assert.fail("an unbound editor must not launch"),
+        report: (message: string) => assert.fail(message),
       },
     },
   };
@@ -190,7 +193,12 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
   input("user-save");
   prompt.closeSubcommands();
   input("user-edit");
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(
+    prompt.beginRuleEdit(),
+    true,
+    "an unbound edit must release the editor",
+  );
+  prompt.endRuleEdit();
   prompt.navigateSteering("tab", "plain");
   input("user-save"); // Blank steering must not save a rule.
   editorText = "  keep the output short  ";
@@ -199,7 +207,6 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
   assert.deepEqual(effects, [
     ["save", "review", "project", "failed"],
     ["save", "subcommands", "user", "failed"],
-    ["edit", "user"],
     ["save", "steering", "user", "failed"],
   ]);
 });

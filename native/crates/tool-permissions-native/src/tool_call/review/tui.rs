@@ -37,6 +37,7 @@ impl ReviewRequest {
                 RegisteredRule::Path {
                     tool: review.tool_name.unwrap_or(ReviewTool::Write).name(),
                     pattern: review.suggested_pattern.clone(),
+                    subject: review.path.clone(),
                 },
             ),
             Self::Bash { review } => (
@@ -44,13 +45,21 @@ impl ReviewRequest {
                 RegisteredRule::Bash {
                     pattern: review.suggested_pattern.clone(),
                     subcommands: review.subcommands.clone(),
+                    subject: review.command.clone(),
                 },
             ),
-            Self::Custom { review } if review.rule_draft.is_some() => (
+            Self::Custom { review } => (
                 &review.cwd,
-                RegisteredRule::CustomEditOnly(review.custom_tool.clone()),
+                review
+                    .rule_draft
+                    .as_ref()
+                    .map_or(RegisteredRule::Disabled, |draft| {
+                        RegisteredRule::CustomEditOnly {
+                            tool: review.custom_tool.clone(),
+                            draft: draft.clone(),
+                        }
+                    }),
             ),
-            Self::Custom { review } => (&review.cwd, RegisteredRule::Disabled),
             Self::PolicyWarning { review } => (&review.cwd, RegisteredRule::Disabled),
         };
         PromptInteraction::for_review(cwd.clone(), rule)

@@ -1,17 +1,25 @@
 //! Rule data bound to an activated rich review, not supplied by its presenter.
 
 use super::interaction::{RuleSaveIntent, RuleSaveOutcome};
+use super::rule_editor::RuleEditorBuffer;
+use crate::rule_save::destination::PolicyScope;
+use std::collections::HashMap;
 
 pub(crate) enum RegisteredRule {
     Path {
         tool: &'static str,
         pattern: String,
+        subject: String,
     },
     Bash {
         pattern: String,
         subcommands: Vec<String>,
+        subject: String,
     },
-    CustomEditOnly(String),
+    CustomEditOnly {
+        tool: String,
+        draft: HashMap<String, String>,
+    },
     Disabled,
 }
 
@@ -28,6 +36,40 @@ pub(super) struct SaveInput<'a> {
 }
 
 impl RegisteredRule {
+    pub(super) fn editor_buffer(&self, scope: PolicyScope) -> Option<RuleEditorBuffer> {
+        use RegisteredRule::{Bash, CustomEditOnly, Disabled, Path};
+        let (tool, subject, rule, edit_only) = match self {
+            Path {
+                tool,
+                pattern,
+                subject,
+            } => (
+                *tool,
+                subject.as_str(),
+                serde_json::json!({"path": pattern}),
+                false,
+            ),
+            Bash {
+                pattern, subject, ..
+            } => (
+                "bash",
+                subject.as_str(),
+                serde_json::json!({"command": pattern}),
+                false,
+            ),
+            CustomEditOnly { tool, draft } => (
+                tool.as_str(),
+                "filter calls to this tool",
+                serde_json::json!(draft),
+                true,
+            ),
+            Disabled => return None,
+        };
+        Some(RuleEditorBuffer::new(
+            scope, tool, subject, &rule, edit_only,
+        ))
+    }
+
     pub(super) fn subcommand_count(&self) -> usize {
         match self {
             Self::Bash { subcommands, .. } => subcommands.len(),
@@ -45,7 +87,7 @@ impl RegisteredRuleSave {
         use RegisteredRule::{Bash, CustomEditOnly, Path};
         use RuleSaveIntent::{Edited, Review, Steering, Subcommands};
         let (tool, rule_json, subcommands) = match (&self.rule, intent) {
-            (Path { tool, pattern }, Review | Steering) => (
+            (Path { tool, pattern, .. }, Review | Steering) => (
                 *tool,
                 Some(serde_json::json!({"path": pattern}).to_string()),
                 None,
@@ -58,7 +100,7 @@ impl RegisteredRuleSave {
             (Bash { subcommands, .. }, Subcommands) => ("bash", None, Some(subcommands.as_slice())),
             (Path { tool, .. }, Edited) => (*tool, edited, None),
             (Bash { .. }, Edited) => ("bash", edited, None),
-            (CustomEditOnly(tool), Edited) => {
+            (CustomEditOnly { tool, .. }, Edited) => {
                 let edited = edited.filter(|rule| valid_custom_edit(rule));
                 (tool.as_str(), edited, None)
             }
@@ -76,7 +118,7 @@ impl RegisteredRuleSave {
     }
 }
 
-fn valid_custom_edit(rule: &str) -> bool {
+pub(super) fn valid_custom_edit(rule: &str) -> bool {
     let Ok(serde_json::Value::Object(entries)) = serde_json::from_str(rule) else {
         return false;
     };
