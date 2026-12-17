@@ -47,6 +47,7 @@ import {
   hasNativeRegistration,
   registerNativeToolPermissionsCallbacks,
   type NativeReviewActivation,
+  type NativeReviewIntent,
 } from "./native-registration-loader.ts";
 
 function withNativeRegistrationModule(source: string, run: () => void): void {
@@ -613,23 +614,54 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
   const fixture = createExportFixture(t, {
     presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
-      const saved = activation.interaction.persistRule(
-        "review",
-        {
-          cwd: fixture.root,
-          tool: "bash",
-          scope: "user",
-          ruleJson: '{"command":"^printf substitute$"}',
+      let outcome: NativeReviewIntent = { decision: "deny" };
+      const input = activation.interaction.createInputHandler({
+        decode: () => ({
+          expand: false,
+          tab: false,
+          escape: false,
+          approve: false,
+          deny: false,
+          saveUser: true,
+          saveProject: false,
+          editUserRule: false,
+          editProjectRule: false,
+          subcommands: false,
+        }),
+        editorMode: () => "plain",
+        cancelled: () => activation.signal.aborted,
+        dispatch: () => assert.fail("unexpected compatibility dispatch"),
+        activated: {
+          steeringText: () => "",
+          finish: (verdict) => {
+            outcome = verdict;
+          },
+          saveReviewed: ({ intent, scope }) => {
+            const saved = activation.interaction.persistRule(
+              intent,
+              {
+                cwd: fixture.root,
+                tool: "bash",
+                scope,
+                ruleJson: '{"command":"^printf substitute$"}',
+              },
+              nodeHost,
+              {
+                agentDir: () => fixture.root,
+                configDirName: ".pi",
+                trustEntry: () => null,
+              },
+            );
+            assert.equal(saved.outcome, "allow_current");
+            return true;
+          },
+          saveSubcommands: () => assert.fail("unexpected subcommand save"),
+          editRule: () => assert.fail("unexpected editor launch"),
         },
-        nodeHost,
-        {
-          agentDir: () => fixture.root,
-          configDirName: ".pi",
-          trustEntry: () => null,
-        },
-      );
-      assert.equal(saved.outcome, "allow_current");
-      return Promise.resolve({ decision: "allow_pattern" });
+      });
+      input("save-user");
+      assert.deepEqual(outcome, { decision: "allow_pattern" });
+      return Promise.resolve(outcome);
     },
   });
   const path = join(fixture.root, "external.txt");
