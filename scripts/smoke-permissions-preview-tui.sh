@@ -92,6 +92,7 @@ review_then_deny() {
   fi
   press Ctrl+D
   wait_for --gone "$title"
+  wait_for --stable
 }
 
 wait_for 'Rust native registration active.'
@@ -313,9 +314,10 @@ fi
 press Ctrl+O
 assert_one_copy BG_HEAD BG_MIDDLE BG_TAIL
 press Ctrl+Y
+wait_for 'completed with status completed'
+wait_for --stable
 wait_for --gone 'Allow bash command?'
 wait_for --gone 'Active review — Awaiting permission'
-wait_for --stable
 test -s "$scratch/project/background-proof.txt"
 printf '%s\n' 'Active write, edit, foreground Bash, and background Bash show one complete preview.'
 

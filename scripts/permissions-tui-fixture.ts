@@ -179,8 +179,13 @@ export default function fixture(pi: ExtensionAPI) {
       const requestedTool = requestedFixtureTool(userText);
       const queuedBash = userText.trim() === "fixture-queued-bash";
       const longBash = userText.trim() === "fixture-long-bash-review";
+      // Pi presents background completion messages to the provider as user text.
+      // They are notifications, not requests to launch the default Bash fixture.
+      const backgroundCompletion =
+        /^task bash-\S+ completed with status \S+$/.test(userText.trim());
       const review =
         userTurn &&
+        !backgroundCompletion &&
         (!manual || requestedTool !== undefined || queuedBash || longBash);
       const exportContext = userText.includes("context export");
       const readPath = userText.includes("warning read")
