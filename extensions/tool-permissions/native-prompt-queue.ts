@@ -180,7 +180,6 @@ export type PromptInteraction = {
     key: "tab" | "escape" | "input",
     mode: SteeringEditorMode,
   ): boolean;
-  takeSettlement(): boolean;
   reviewDecision(
     approve: boolean,
     deny: boolean,
@@ -283,25 +282,30 @@ export function createPromptInteraction(
   let subcommandsOpen = false;
   const selected = Array.from({ length: subcommandCount }, () => true);
   const fallback: FallbackPromptInteraction = {
-    presentCustom(ui, setup, cancelled) {
+    async presentCustom(ui, setup, cancelled) {
       const cancellation = { allowed: false, decision: "cancel" } as const;
-      if (!open || cancelled()) {
+      try {
+        if (!open || cancelled()) return cancellation;
+        if (!ui.custom) throw new Error("Custom Pi UI is unavailable.");
+        return await ui.custom<PermissionResult>((tui, theme, keys, finish) => {
+          if (!open || cancelled()) {
+            open = false;
+            finish(cancellation);
+            return { render: () => [], invalidate() {} };
+          }
+          return {
+            ...setup(tui, theme, keys, (outcome) => {
+              if (!open) return;
+              open = false;
+              finish(outcome);
+            }),
+            focused: false,
+            invalidate() {},
+          };
+        });
+      } finally {
         open = false;
-        return Promise.resolve(cancellation);
       }
-      if (!ui.custom) throw new Error("Custom Pi UI is unavailable.");
-      return ui.custom<PermissionResult>((tui, theme, keys, finish) => {
-        if (!open || cancelled()) {
-          open = false;
-          finish(cancellation);
-          return { render: () => [], invalidate() {} };
-        }
-        return {
-          ...setup(tui, theme, keys, finish),
-          focused: false,
-          invalidate() {},
-        };
-      });
     },
     createInputHandler(host) {
       return function (this: { focused?: boolean } | undefined, data) {
@@ -398,11 +402,6 @@ export function createPromptInteraction(
         return false;
       }
       return key !== "escape" || mode === "vim_insert";
-    },
-    takeSettlement() {
-      if (!open) return false;
-      open = false;
-      return true;
     },
     reviewDecision(approve, deny) {
       if (!open) return undefined;

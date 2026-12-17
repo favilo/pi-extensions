@@ -504,8 +504,10 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   assert.ok(
     activation.interaction &&
       typeof activation.interaction === "object" &&
-      "takeSettlement" in activation.interaction,
+      "isOpen" in activation.interaction &&
+      typeof activation.interaction.isOpen === "function",
   );
+  assert.equal(activation.interaction.isOpen(), false);
   assert.equal(result.delegated, false);
   assert.equal(previewIds.length, 2);
   assert.equal(typeof previewIds[0], "number");

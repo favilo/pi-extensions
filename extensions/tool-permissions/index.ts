@@ -953,7 +953,6 @@ async function presentScrollablePermission(
         const onAbort = (): void =>
           done({ allowed: false, decision: "cancel" });
         const done = (value: PermissionResult): void => {
-          if (!interaction.takeSettlement()) return;
           detachAbortListener?.();
           finish(value);
         };
@@ -1223,7 +1222,6 @@ async function presentScrollablePermission(
     }
     return await present();
   } finally {
-    interaction.takeSettlement();
     restoreToolCard?.();
     detachAbortListener?.();
   }

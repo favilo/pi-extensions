@@ -104,6 +104,11 @@ tasks:
       decision and optional steering; reviews without session identity retain
       the legacy response (RED 3039caf8). The bundled save contract,
       npm run check:ci, the full suite, and both installed-Pi smokes passed.
+      Rust now closes the interaction and forwards custom UI completion once;
+      TypeScript no longer claims settlement (RED 2714bf1b). CI checks, the
+      full suite (46 Rust and 505 TypeScript passed, 1 skipped), and lifecycle
+      smoke passed. The preview smoke passed on rerun after a background
+      completion event opened a second fixture prompt on the first attempt.
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.

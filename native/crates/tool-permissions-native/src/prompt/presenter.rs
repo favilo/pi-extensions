@@ -20,6 +20,26 @@ pub(crate) fn present(
     setup: FunctionRef<SetupArgs, Object<'static>>,
     cancelled: FunctionRef<(), bool>,
 ) -> Result<PromptResult> {
+    let pending = show(env, interaction.clone(), ui, setup, cancelled);
+    match pending {
+        Ok(mut pending) => pending.finally(move |_| {
+            interaction.take_settlement();
+            Ok(())
+        }),
+        Err(error) => {
+            interaction.take_settlement();
+            Err(error)
+        }
+    }
+}
+
+fn show(
+    env: Env,
+    interaction: PromptInteraction,
+    ui: Object,
+    setup: FunctionRef<SetupArgs, Object<'static>>,
+    cancelled: FunctionRef<(), bool>,
+) -> Result<PromptResult> {
     if !interaction.is_open() || cancelled.borrow_back(&env)?.call(())? {
         interaction.take_settlement();
         return PromiseRaw::resolve(&env, cancellation(env)?.to_unknown());
@@ -32,17 +52,33 @@ pub(crate) fn present(
                 finish.call(FnArgs::from((cancellation(*ctx.env)?,)))?;
                 return create_component(*ctx.env, None);
             }
+            let complete = bind_completion(ctx.env, interaction.clone(), finish.create_ref()?)?;
             let bindings = setup.borrow_back(ctx.env)?.call(FnArgs::from((
                 ctx.get(0)?,
                 ctx.get(1)?,
                 ctx.get(2)?,
-                ctx.get(3)?,
+                complete.to_unknown(),
             )))?;
             create_component(*ctx.env, Some(&bindings))
         })?;
     let custom: Function<FnArgs<(Function<(), Object<'static>>,)>, PromptResult> =
         ui.get_named_property("custom")?;
     custom.apply(ui, FnArgs::from((factory,)))
+}
+
+fn bind_completion<'env>(
+    env: &'env Env,
+    interaction: PromptInteraction,
+    finish: FunctionRef<FnArgs<(Object<'static>,)>, ()>,
+) -> Result<Function<'env, Object<'static>, ()>> {
+    env.create_function_from_closure("finishPermissionPrompt", move |ctx| {
+        if interaction.take_settlement() {
+            finish
+                .borrow_back(ctx.env)?
+                .call(FnArgs::from((ctx.get(0)?,)))?;
+        }
+        Ok(())
+    })
 }
 
 fn cancellation(env: Env) -> Result<Object<'static>> {

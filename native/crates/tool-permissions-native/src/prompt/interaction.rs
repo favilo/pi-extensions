@@ -145,6 +145,12 @@ impl PromptInteraction {
     pub(crate) fn take_saved_approval(&self) -> Option<SavedApproval> {
         self.state.saved_approval.lock().take()
     }
+
+    /// Claim the only settlement, whether it comes from a key or an abort.
+    pub(crate) fn take_settlement(&self) -> bool {
+        // No other data is published by this flag; only one caller can claim it.
+        !self.state.settled.swap(true, Ordering::Relaxed)
+    }
 }
 
 pub(crate) struct SavedApproval {
@@ -417,13 +423,6 @@ impl PromptInteraction {
     #[napi]
     pub fn is_open(&self) -> bool {
         !self.state.settled.load(Ordering::Relaxed)
-    }
-
-    /// Claim the only settlement, whether it comes from a key or an abort.
-    #[napi]
-    pub fn take_settlement(&self) -> bool {
-        // No other data is published by this flag; only one caller can claim it.
-        !self.state.settled.swap(true, Ordering::Relaxed)
     }
 
     #[napi]
