@@ -724,6 +724,75 @@ test("a registered save key writes through NodeHost without a TypeScript persist
   assert.equal(permissionDecision(policy.read, { path: review.path }), "allow");
 });
 
+test("Rust persists and completes a registered rule after the editor returns its contents", async (t) => {
+  const tool = "mcp__fixture__lookup";
+  const editorScopes: string[] = [];
+  const saveNotices: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    registeredTools: [tool],
+    async presentPermissionReview(_review, _context, activation) {
+      assert.ok(activation);
+      let outcome: NativeReviewIntent = { decision: "deny" };
+      const input = activation.interaction.createInputHandler({
+        decode: () => ({
+          expand: false,
+          tab: false,
+          escape: false,
+          approve: false,
+          deny: false,
+          saveUser: false,
+          saveProject: false,
+          editUserRule: true,
+          editProjectRule: false,
+          subcommands: false,
+        }),
+        editorMode: () => "plain",
+        cancelled: () => activation.signal.aborted,
+        dispatch: () => assert.fail("unexpected compatibility dispatch"),
+        activated: {
+          steeringText: () => "",
+          finish: (verdict) => {
+            outcome = verdict;
+          },
+          persistence: {
+            nodeHost,
+            projectConfig: {
+              agentDir: () => fixture.root,
+              configDirName: ".pi",
+              trustEntry: () => null,
+            },
+            report: (intent, scope, result) =>
+              saveNotices.push([intent, scope, result.outcome]),
+          },
+          async editRule(scope) {
+            editorScopes.push(scope);
+            return '{"query":"^fixture$"}';
+          },
+        },
+      });
+      input("edit-user");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return outcome;
+    },
+  });
+
+  const result = await fixture.callTool(
+    tool,
+    { query: "fixture" },
+    {
+      mode: "tui",
+      hasUI: true,
+      sessionId: "native-edited-rule-save",
+    },
+  );
+
+  assert.deepEqual(result, { result: undefined, delegated: false });
+  assert.deepEqual(editorScopes, ["user"]);
+  assert.deepEqual(saveNotices, [["edited", "user", "allow_current"]]);
+  const file = readFileSync(join(fixture.root, "permissions.toml"), "utf8");
+  assert.match(file, /query = "\^fixture\$"/);
+});
+
 test("Rust requires a nonempty edited rule for a registered custom review", async (t) => {
   const tool = "mcp__fixture__lookup";
   const saveOutcomes: string[] = [];
