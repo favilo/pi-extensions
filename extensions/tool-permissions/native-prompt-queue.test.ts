@@ -101,6 +101,41 @@ test("the WASM custom presenter cancels an open prompt and removes its subscript
   assert.equal(released, true);
 });
 
+test("WASM settles an activated steering denial without dispatching a policy action to TypeScript", () => {
+  const prompt = createPromptInteraction(0);
+  const verdicts: unknown[] = [];
+  const actions: string[] = [];
+  const host = {
+    decode: () => ({
+      expand: false,
+      tab: false,
+      escape: false,
+      approve: false,
+      deny: true,
+      saveUser: false,
+      saveProject: false,
+      editUserRule: false,
+      editProjectRule: false,
+      subcommands: false,
+    }),
+    editorMode: () => "plain" as const,
+    cancelled: () => false,
+    dispatch: (action: string) => actions.push(action),
+    verdict: {
+      steeringText: () => "  choose another file  ",
+      finish: (outcome: unknown) => verdicts.push(outcome),
+    },
+  };
+
+  prompt.navigateSteering("tab", "plain");
+  prompt.createInputHandler(host)("deny");
+
+  assert.deepEqual(verdicts, [
+    { allowed: false, decision: "deny", steering: "choose another file" },
+  ]);
+  assert.deepEqual(actions, []);
+});
+
 test("a WASM review save persists the rule before allowing the current call", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-wasm-review-save-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
