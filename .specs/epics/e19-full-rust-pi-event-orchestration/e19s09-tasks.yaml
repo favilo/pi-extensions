@@ -129,7 +129,12 @@ tasks:
       it no longer constructs approval for these keys. CI checks, the full
       suite, the lifecycle smoke, and two preview smoke runs passed after fixing
       the fixture to ignore background completion messages as new tool requests.
-      Story traceability and story-tag coverage were skipped by user-directed
+      Activated quick, steered, and subcommand saves now write directly through
+      Rust's typed NodeHost and ProjectConfig capabilities rather than calling
+      back into TypeScript for persistence (RED 75895f52). TypeScript reports
+      the result and still owns the edited-rule UI flow. CI checks, the full
+      suite (46 Rust and 509 TypeScript passed, 1 skipped), and both installed-Pi
+      smokes passed. Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.
   - id: 4

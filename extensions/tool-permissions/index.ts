@@ -103,6 +103,7 @@ import {
   type PromptInputAction,
   type PromptInteraction,
   type PromptQueueResult,
+  type PromptRuleSaveResult,
   type RuleSaveIntent,
   type SteeringEditorMode,
 } from "./native-prompt-queue.ts";
@@ -832,41 +833,11 @@ async function presentScrollablePermission(
   }
 
   const rawLines = body.split("\n");
-  const savePattern = (
-    intent: Exclude<RuleSaveIntent, "subcommands">,
+  const reportReviewedSave = (
+    intent: RuleSaveIntent,
     scope: "project" | "user",
-    editedRule?: PermissionRule,
+    { outcome, destination }: PromptRuleSaveResult,
   ): boolean => {
-    if (!allowPattern || signal.aborted) return false;
-    if (allowPattern.editOnly) {
-      if (intent !== "edited" || !editedRule) return false;
-      const patterns = Object.values(editedRule);
-      if (patterns.length === 0 || patterns.includes("(?!)")) {
-        ctx.ui.notify?.(
-          "Provide at least one regex and remove unused placeholders.",
-          "warning",
-        );
-        return false;
-      }
-    }
-    const { outcome, destination } = interaction.persistRule(
-      intent,
-      activation
-        ? {
-            scope,
-            ...(intent === "edited"
-              ? { ruleJson: JSON.stringify(editedRule) }
-              : {}),
-          }
-        : {
-            cwd: ctx.cwd,
-            scope,
-            tool: allowPattern.toolName,
-            ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
-          },
-      nodeHost,
-      piProjectConfig,
-    );
     if (outcome === "untrusted") {
       ctx.ui.notify?.(UNTRUSTED_PROJECT_SAVE, "warning");
       return false;
@@ -888,6 +859,43 @@ async function presentScrollablePermission(
       );
     }
     return true;
+  };
+  const savePattern = (
+    intent: Exclude<RuleSaveIntent, "subcommands">,
+    scope: "project" | "user",
+    editedRule?: PermissionRule,
+  ): boolean => {
+    if (!allowPattern || signal.aborted) return false;
+    if (allowPattern.editOnly) {
+      if (intent !== "edited" || !editedRule) return false;
+      const patterns = Object.values(editedRule);
+      if (patterns.length === 0 || patterns.includes("(?!)")) {
+        ctx.ui.notify?.(
+          "Provide at least one regex and remove unused placeholders.",
+          "warning",
+        );
+        return false;
+      }
+    }
+    const saved = interaction.persistRule(
+      intent,
+      activation
+        ? {
+            scope,
+            ...(intent === "edited"
+              ? { ruleJson: JSON.stringify(editedRule) }
+              : {}),
+          }
+        : {
+            cwd: ctx.cwd,
+            scope,
+            tool: allowPattern.toolName,
+            ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
+          },
+      nodeHost,
+      piProjectConfig,
+    );
+    return reportReviewedSave(intent, scope, saved);
   };
 
   const subcommandsToSave =
@@ -1024,21 +1032,10 @@ async function presentScrollablePermission(
           else done(result);
         };
 
-        const saveSubcommands = (scope: "user" | "project"): void => {
-          if (signal.aborted) return;
-          const { outcome, destination, count } = interaction.persistRule(
-            "subcommands",
-            activation
-              ? { scope }
-              : {
-                  cwd: ctx.cwd,
-                  scope,
-                  tool: "bash",
-                  subcommands: subcommandsToSave,
-                },
-            nodeHost,
-            piProjectConfig,
-          );
+        const reportSubcommandSave = (
+          scope: "user" | "project",
+          { outcome, destination, count }: PromptRuleSaveResult,
+        ): void => {
           if (outcome === "saved_for_future") {
             ctx.ui.notify?.(
               `Saved ${scope} permission rules for ${count} subcommand(s).`,
@@ -1057,6 +1054,24 @@ async function presentScrollablePermission(
               "error",
             );
           }
+        };
+
+        const saveSubcommands = (scope: "user" | "project"): void => {
+          if (signal.aborted) return;
+          reportSubcommandSave(
+            scope,
+            interaction.persistRule(
+              "subcommands",
+              {
+                cwd: ctx.cwd,
+                scope,
+                tool: "bash",
+                subcommands: subcommandsToSave,
+              },
+              nodeHost,
+              piProjectConfig,
+            ),
+          );
         };
 
         const editRule = (scope: "project" | "user"): void => {
@@ -1198,10 +1213,15 @@ async function presentScrollablePermission(
                   return steeringEditor.getValue();
                 },
                 finish: done,
-                saveReviewed: ({ intent, scope }) => {
-                  savePattern(intent, scope);
+                persistence: {
+                  nodeHost,
+                  projectConfig: piProjectConfig,
+                  report(intent, scope, result) {
+                    if (intent === "subcommands")
+                      reportSubcommandSave(scope, result);
+                    else reportReviewedSave(intent, scope, result);
+                  },
                 },
-                saveSubcommands,
                 editRule,
               }
             : undefined,

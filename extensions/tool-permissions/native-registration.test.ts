@@ -614,53 +614,23 @@ test("Rust quick-saves the exact rule of the registered path review", async (t) 
   const fixture = createExportFixture(t, {
     presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
-      let outcome: NativeReviewIntent = { decision: "deny" };
-      const input = activation.interaction.createInputHandler({
-        decode: () => ({
-          expand: false,
-          tab: false,
-          escape: false,
-          approve: false,
-          deny: false,
-          saveUser: true,
-          saveProject: false,
-          editUserRule: false,
-          editProjectRule: false,
-          subcommands: false,
-        }),
-        editorMode: () => "plain",
-        cancelled: () => activation.signal.aborted,
-        dispatch: () => assert.fail("unexpected compatibility dispatch"),
-        activated: {
-          steeringText: () => "",
-          finish: (verdict) => {
-            outcome = verdict;
-          },
-          saveReviewed: ({ intent, scope }) => {
-            const saved = activation.interaction.persistRule(
-              intent,
-              {
-                cwd: fixture.root,
-                tool: "bash",
-                scope,
-                ruleJson: '{"command":"^printf substitute$"}',
-              },
-              nodeHost,
-              {
-                agentDir: () => fixture.root,
-                configDirName: ".pi",
-                trustEntry: () => null,
-              },
-            );
-            assert.equal(saved.outcome, "allow_current");
-          },
-          saveSubcommands: () => assert.fail("unexpected subcommand save"),
-          editRule: () => assert.fail("unexpected editor launch"),
+      const saved = activation.interaction.persistRule(
+        "review",
+        {
+          cwd: fixture.root,
+          tool: "bash",
+          scope: "user",
+          ruleJson: '{"command":"^printf substitute$"}',
         },
-      });
-      input("save-user");
-      assert.deepEqual(outcome, { decision: "allow_pattern" });
-      return Promise.resolve(outcome);
+        nodeHost,
+        {
+          agentDir: () => fixture.root,
+          configDirName: ".pi",
+          trustEntry: () => null,
+        },
+      );
+      assert.equal(saved.outcome, "allow_current");
+      return Promise.resolve({ decision: "allow_pattern" });
     },
   });
   const path = join(fixture.root, "external.txt");
@@ -717,8 +687,6 @@ test("a registered save key writes through NodeHost without a TypeScript persist
           finish: (verdict: NativeReviewIntent) => {
             outcome = verdict;
           },
-          saveReviewed: () => {},
-          saveSubcommands: () => {},
           editRule: () => assert.fail("unexpected editor launch"),
           persistence: {
             nodeHost,

@@ -1,9 +1,11 @@
 use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, JsObjectValue, Object};
 use napi::{Env, Result};
 use napi_derive::napi;
+use pi_api::{NodeHost, ProjectConfig};
 
 use super::interaction::{
-    PromptInteraction, SteeringAction, SteeringEditorMode, SteeringNavigation,
+    PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, SteeringAction, SteeringEditorMode,
+    SteeringNavigation,
 };
 use crate::rule_save::destination::PolicyScope;
 
@@ -123,26 +125,46 @@ impl ActivatedAction {
     }
 }
 
-#[napi(
-    discriminant = "intent",
-    discriminant_case = "snake_case",
-    object_from_js = false
-)]
-pub enum SaveReviewed {
-    Review {
+type ReportRuleSave = FnArgs<(RuleSaveIntent, PolicyScope, PromptRuleSaveResult)>;
+
+struct RulePersistence {
+    node: NodeHost,
+    project: ProjectConfig,
+    report: FunctionRef<ReportRuleSave, ()>,
+}
+
+impl RulePersistence {
+    fn from_host(host: Object) -> Result<Self> {
+        Ok(Self {
+            node: NodeHost::from_host(&host.get_named_property::<Object>("nodeHost")?)?,
+            project: ProjectConfig::from_host(
+                &host.get_named_property::<Object>("projectConfig")?,
+            )?,
+            report: host
+                .get_named_property::<Function<ReportRuleSave, ()>>("report")?
+                .create_ref()?,
+        })
+    }
+
+    fn save(
+        &self,
+        env: &Env,
+        interaction: &PromptInteraction,
+        intent: RuleSaveIntent,
         scope: PolicyScope,
-    },
-    Steering {
-        scope: PolicyScope,
-        steering: String,
-    },
+    ) -> Result<()> {
+        let result =
+            interaction.persist_registered_rule(*env, intent, scope, &self.node, &self.project);
+        self.report
+            .borrow_back(env)?
+            .call(FnArgs::from((intent, scope, result)))
+    }
 }
 
 struct ActivatedHost {
     steering_text: FunctionRef<bool, String>,
     finish: FunctionRef<KeyVerdict, ()>,
-    save_reviewed: FunctionRef<SaveReviewed, ()>,
-    save_subcommands: FunctionRef<PolicyScope, ()>,
+    persistence: RulePersistence,
     edit_rule: FunctionRef<PolicyScope, ()>,
 }
 
@@ -155,39 +177,11 @@ impl ActivatedHost {
             finish: host
                 .get_named_property::<Function<KeyVerdict, ()>>("finish")?
                 .create_ref()?,
-            save_reviewed: host
-                .get_named_property::<Function<SaveReviewed, ()>>("saveReviewed")?
-                .create_ref()?,
-            save_subcommands: host
-                .get_named_property::<Function<PolicyScope, ()>>("saveSubcommands")?
-                .create_ref()?,
+            persistence: RulePersistence::from_host(host.get_named_property("persistence")?)?,
             edit_rule: host
                 .get_named_property::<Function<PolicyScope, ()>>("editRule")?
                 .create_ref()?,
         })
-    }
-
-    fn apply(&self, env: &Env, action: ActivatedAction, steering: Option<String>) -> Result<()> {
-        match action {
-            ActivatedAction::Verdict(decision, _) => {
-                self.finish.borrow_back(env)?.call(KeyVerdict {
-                    allowed: Some(matches!(decision, KeyDecision::AllowOnce)),
-                    decision,
-                    steering,
-                })
-            }
-            ActivatedAction::SaveReviewed(scope, _) => {
-                let request = match steering {
-                    Some(steering) => SaveReviewed::Steering { scope, steering },
-                    None => SaveReviewed::Review { scope },
-                };
-                self.save_reviewed.borrow_back(env)?.call(request)
-            }
-            ActivatedAction::SaveSubcommands(scope) => {
-                self.save_subcommands.borrow_back(env)?.call(scope)
-            }
-            ActivatedAction::EditRule(scope) => self.edit_rule.borrow_back(env)?.call(scope),
-        }
     }
 }
 
@@ -251,21 +245,55 @@ impl InputHost {
         if !self.active(*env, interaction)? {
             return Ok(true);
         }
-        if let ActivatedAction::SaveReviewed(scope, _) = action {
-            // This attempt must produce its own current-review receipt.
-            interaction.take_saved_approval();
-            activated.apply(env, action, steering.clone())?;
-            if interaction.has_saved_approval_in(scope) && self.active(*env, interaction)? {
-                activated.finish.borrow_back(env)?.call(KeyVerdict {
-                    allowed: None,
-                    decision: KeyDecision::AllowPattern,
-                    steering,
-                })?;
+        match action {
+            ActivatedAction::SaveReviewed(scope, _) => {
+                self.finish_reviewed_save(env, interaction, activated, scope, steering)?
             }
-        } else {
-            activated.apply(env, action, steering)?;
+            ActivatedAction::Verdict(decision, _) => {
+                activated.finish.borrow_back(env)?.call(KeyVerdict {
+                    allowed: Some(matches!(decision, KeyDecision::AllowOnce)),
+                    decision,
+                    steering,
+                })?
+            }
+            ActivatedAction::SaveSubcommands(scope) => {
+                activated
+                    .persistence
+                    .save(env, interaction, RuleSaveIntent::Subcommands, scope)?
+            }
+            ActivatedAction::EditRule(scope) => {
+                activated.edit_rule.borrow_back(env)?.call(scope)?
+            }
         }
         Ok(true)
+    }
+
+    fn finish_reviewed_save(
+        &self,
+        env: &Env,
+        interaction: &PromptInteraction,
+        activated: &ActivatedHost,
+        scope: PolicyScope,
+        steering: Option<String>,
+    ) -> Result<()> {
+        // This attempt must produce its own current-review receipt.
+        interaction.take_saved_approval();
+        let intent = if steering.is_some() {
+            RuleSaveIntent::Steering
+        } else {
+            RuleSaveIntent::Review
+        };
+        activated
+            .persistence
+            .save(env, interaction, intent, scope)?;
+        if interaction.has_saved_approval_in(scope) && self.active(*env, interaction)? {
+            activated.finish.borrow_back(env)?.call(KeyVerdict {
+                allowed: None,
+                decision: KeyDecision::AllowPattern,
+                steering,
+            })?;
+        }
+        Ok(())
     }
 }
 

@@ -9,6 +9,7 @@ use napi::{Env, JsString};
 use napi_derive::napi;
 use parking_lot::Mutex;
 use pi_api::{NodeHost, ProjectConfig};
+use std::borrow::Borrow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -219,6 +220,43 @@ impl PromptInteraction {
         node_host: Object,
         project_config: Object,
     ) -> PromptRuleSaveResult {
+        self.persist_rule_with(env, intent, request, || {
+            let host = NodeHost::from_host(&node_host).map_err(|_| RuleSaveOutcome::Failed)?;
+            let project =
+                ProjectConfig::from_host(&project_config).map_err(|_| RuleSaveOutcome::Failed)?;
+            Ok((host, project))
+        })
+    }
+
+    pub(super) fn persist_registered_rule(
+        &self,
+        env: Env,
+        intent: RuleSaveIntent,
+        scope: PolicyScope,
+        host: &NodeHost,
+        project: &ProjectConfig,
+    ) -> PromptRuleSaveResult {
+        self.persist_rule_with(
+            env,
+            intent,
+            PromptRuleSaveRequest {
+                cwd: None,
+                tool: None,
+                scope,
+                rule_json: None,
+                subcommands: None,
+            },
+            || Ok((host, project)),
+        )
+    }
+
+    fn persist_rule_with<H: Borrow<NodeHost>, P: Borrow<ProjectConfig>>(
+        &self,
+        env: Env,
+        intent: RuleSaveIntent,
+        request: PromptRuleSaveRequest,
+        load_hosts: impl FnOnce() -> Result<(H, P), RuleSaveOutcome>,
+    ) -> PromptRuleSaveResult {
         use RuleSaveOutcome::{Failed, Inactive, NoSelection, Untrusted};
         let mut destination = None;
         let mut count = 0;
@@ -248,12 +286,11 @@ impl PromptInteraction {
                     subcommands: request.subcommands.as_deref(),
                 }
             };
-            let host = NodeHost::from_host(&node_host).map_err(|_| Failed)?;
-            let project = ProjectConfig::from_host(&project_config).map_err(|_| Failed)?;
-            let fs = host.file_system();
+            let (host, project) = load_hosts()?;
+            let fs = host.borrow().file_system();
             let path = request
                 .scope
-                .resolve(env, fs, &project, input.cwd)
+                .resolve(env, fs, project.borrow(), input.cwd)
                 .map_err(|error| match error {
                     TargetError::Untrusted => Untrusted,
                     TargetError::Host(_) => Failed,

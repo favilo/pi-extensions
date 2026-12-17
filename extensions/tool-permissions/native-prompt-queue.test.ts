@@ -101,6 +101,12 @@ test("the WASM custom presenter cancels an open prompt and removes its subscript
   assert.equal(released, true);
 });
 
+const noRuleDestination = {
+  agentDir: () => assert.fail("no policy destination is expected"),
+  configDirName: ".pi",
+  trustEntry: () => null,
+};
+
 test("WASM settles an activated steering denial without dispatching a policy action to TypeScript", () => {
   const prompt = createPromptInteraction(0);
   const verdicts: unknown[] = [];
@@ -124,8 +130,11 @@ test("WASM settles an activated steering denial without dispatching a policy act
     activated: {
       steeringText: () => "  choose another file  ",
       finish: (outcome: unknown) => verdicts.push(outcome),
-      saveReviewed: () => assert.fail("unexpected reviewed save"),
-      saveSubcommands: () => assert.fail("unexpected subcommand save"),
+      persistence: {
+        nodeHost,
+        projectConfig: noRuleDestination,
+        report: () => assert.fail("unexpected rule save"),
+      },
       editRule: () => assert.fail("unexpected editor launch"),
     },
   };
@@ -162,8 +171,12 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
     activated: {
       steeringText: () => editorText,
       finish: (outcome: unknown) => effects.push(["finish", outcome]),
-      saveReviewed: (request: unknown) => effects.push(["reviewed", request]),
-      saveSubcommands: (scope: string) => effects.push(["subcommands", scope]),
+      persistence: {
+        nodeHost,
+        projectConfig: noRuleDestination,
+        report: (intent: string, scope: string, result: { outcome: string }) =>
+          effects.push(["save", intent, scope, result.outcome]),
+      },
       editRule: (scope: string) => effects.push(["edit", scope]),
     },
   };
@@ -181,13 +194,10 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
   input("user-save");
 
   assert.deepEqual(effects, [
-    ["reviewed", { intent: "review", scope: "project" }],
-    ["subcommands", "user"],
+    ["save", "review", "project", "failed"],
+    ["save", "subcommands", "user", "failed"],
     ["edit", "user"],
-    [
-      "reviewed",
-      { intent: "steering", scope: "user", steering: "keep the output short" },
-    ],
+    ["save", "steering", "user", "failed"],
   ]);
 });
 

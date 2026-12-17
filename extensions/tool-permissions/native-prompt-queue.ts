@@ -73,7 +73,7 @@ type PromptRuleSaveRequest = {
   ruleJson?: string;
   subcommands?: string[];
 };
-type PromptRuleSaveResult = {
+export type PromptRuleSaveResult = {
   outcome: RuleSaveOutcome;
   destination?: string;
   count: number;
@@ -120,12 +120,15 @@ type PromptInputHost = {
   activated?: {
     steeringText(focused: boolean): string;
     finish(outcome: PresentedPermissionResult): void;
-    saveReviewed(
-      request:
-        | { intent: "review"; scope: PolicyScope }
-        | { intent: "steering"; scope: PolicyScope; steering: string },
-    ): void;
-    saveSubcommands(scope: PolicyScope): void;
+    persistence: {
+      nodeHost: NativeNodeHost;
+      projectConfig: NativeProjectConfig;
+      report(
+        intent: RuleSaveIntent,
+        scope: PolicyScope,
+        result: PromptRuleSaveResult,
+      ): void;
+    };
     editRule(scope: PolicyScope): void;
   };
 };
