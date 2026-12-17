@@ -148,7 +148,7 @@ test("WASM settles an activated steering denial without dispatching a policy act
   assert.deepEqual(actions, []);
 });
 
-test("WASM resolves activated rule keys to typed operations without legacy dispatch", () => {
+test("WASM resolves activated rule keys to typed operations without legacy dispatch", async () => {
   const prompt = createPromptInteraction(1);
   const effects: Array<[string, ...unknown[]]> = [];
   let editorText = "  ";
@@ -177,7 +177,10 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
         report: (intent: string, scope: string, result: { outcome: string }) =>
           effects.push(["save", intent, scope, result.outcome]),
       },
-      editRule: (scope: string) => effects.push(["edit", scope]),
+      async editRule(scope: string) {
+        effects.push(["edit", scope]);
+        return undefined;
+      },
     },
   };
   const input = prompt.createInputHandler(host);
@@ -187,7 +190,7 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
   input("user-save");
   prompt.closeSubcommands();
   input("user-edit");
-  prompt.endRuleEdit();
+  await new Promise<void>((resolve) => setImmediate(resolve));
   prompt.navigateSteering("tab", "plain");
   input("user-save"); // Blank steering must not save a rule.
   editorText = "  keep the output short  ";

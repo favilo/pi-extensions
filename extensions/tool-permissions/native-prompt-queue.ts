@@ -129,7 +129,7 @@ type PromptInputHost = {
         result: PromptRuleSaveResult,
       ): void;
     };
-    editRule(scope: PolicyScope): void;
+    editRule(scope: PolicyScope): Promise<string | undefined>;
   };
 };
 

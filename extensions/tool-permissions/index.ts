@@ -860,38 +860,35 @@ async function presentScrollablePermission(
     }
     return true;
   };
+  const acceptsEditedDraft = (rule: PermissionRule): boolean => {
+    if (!allowPattern?.editOnly) return true;
+    const patterns = Object.values(rule);
+    if (patterns.length > 0 && !patterns.includes("(?!)")) return true;
+    ctx.ui.notify?.(
+      "Provide at least one regex and remove unused placeholders.",
+      "warning",
+    );
+    return false;
+  };
   const savePattern = (
     intent: Exclude<RuleSaveIntent, "subcommands">,
     scope: "project" | "user",
     editedRule?: PermissionRule,
   ): boolean => {
     if (!allowPattern || signal.aborted) return false;
-    if (allowPattern.editOnly) {
-      if (intent !== "edited" || !editedRule) return false;
-      const patterns = Object.values(editedRule);
-      if (patterns.length === 0 || patterns.includes("(?!)")) {
-        ctx.ui.notify?.(
-          "Provide at least one regex and remove unused placeholders.",
-          "warning",
-        );
-        return false;
-      }
-    }
+    if (
+      allowPattern.editOnly &&
+      (intent !== "edited" || !editedRule || !acceptsEditedDraft(editedRule))
+    )
+      return false;
     const saved = interaction.persistRule(
       intent,
-      activation
-        ? {
-            scope,
-            ...(intent === "edited"
-              ? { ruleJson: JSON.stringify(editedRule) }
-              : {}),
-          }
-        : {
-            cwd: ctx.cwd,
-            scope,
-            tool: allowPattern.toolName,
-            ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
-          },
+      {
+        cwd: ctx.cwd,
+        scope,
+        tool: allowPattern.toolName,
+        ruleJson: JSON.stringify(editedRule ?? allowPattern.suggestedRule),
+      },
       nodeHost,
       piProjectConfig,
     );
@@ -1074,25 +1071,31 @@ async function presentScrollablePermission(
           );
         };
 
-        const editRule = (scope: "project" | "user"): void => {
-          if (!allowPattern) {
-            interaction.endRuleEdit();
-            return;
+        const reportEditError = (error: unknown): void => {
+          if (interaction.isOpen() && !signal.aborted) {
+            ctx.ui.notify?.(
+              error instanceof Error ? error.message : String(error),
+              "error",
+            );
           }
-          void editPatternInExternalEditor(tui, allowPattern, scope)
+        };
+        const readEditedRule = async (scope: "project" | "user") => {
+          if (!allowPattern) return undefined;
+          try {
+            return await editPatternInExternalEditor(tui, allowPattern, scope);
+          } catch (error: unknown) {
+            reportEditError(error);
+            return undefined;
+          }
+        };
+        const editRule = (scope: "project" | "user"): void => {
+          void readEditedRule(scope)
             .then((rule) => {
               if (rule && interaction.isOpen() && !signal.aborted) {
                 saveReviewedRule("edited", scope, rule);
               }
             })
-            .catch((error: unknown) => {
-              if (interaction.isOpen() && !signal.aborted) {
-                ctx.ui.notify?.(
-                  error instanceof Error ? error.message : String(error),
-                  "error",
-                );
-              }
-            })
+            .catch(reportEditError)
             .finally(() => interaction.endRuleEdit());
         };
 
@@ -1222,7 +1225,15 @@ async function presentScrollablePermission(
                     else reportReviewedSave(intent, scope, result);
                   },
                 },
-                editRule,
+                async editRule(scope) {
+                  const rule = await readEditedRule(scope);
+                  return rule &&
+                    interaction.isOpen() &&
+                    !signal.aborted &&
+                    acceptsEditedDraft(rule)
+                    ? JSON.stringify(rule)
+                    : undefined;
+                },
               }
             : undefined,
         });

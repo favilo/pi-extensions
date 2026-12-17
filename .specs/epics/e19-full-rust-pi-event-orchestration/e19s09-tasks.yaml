@@ -134,7 +134,14 @@ tasks:
       back into TypeScript for persistence (RED 75895f52). TypeScript reports
       the result and still owns the edited-rule UI flow. CI checks, the full
       suite (46 Rust and 509 TypeScript passed, 1 skipped), and both installed-Pi
-      smokes passed. Story traceability and story-tag coverage were skipped by user-directed
+      smokes passed. For activated edits, TypeScript now returns edited JSON
+      from Pi's external editor; Rust owns validation, scoped persistence,
+      editor-state cleanup, and approval. The bundled contract (RED 88fa7173)
+      also verifies that a late editor return after cancellation cannot write.
+      CI checks and the full suite (46 Rust and 510 TypeScript passed, 1 skipped)
+      passed. The lifecycle smoke passed, and the preview smoke passed on rerun
+      after Pi left the final fixture command in its input editor.
+      Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.
   - id: 4

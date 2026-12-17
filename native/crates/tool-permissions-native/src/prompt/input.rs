@@ -1,11 +1,14 @@
-use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, JsObjectValue, Object};
+use napi::bindgen_prelude::{
+    FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
+};
 use napi::{Env, Result};
 use napi_derive::napi;
 use pi_api::{NodeHost, ProjectConfig};
+use std::rc::Rc;
 
 use super::interaction::{
-    PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, SteeringAction, SteeringEditorMode,
-    SteeringNavigation,
+    PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, RuleSaveOutcome, SteeringAction,
+    SteeringEditorMode, SteeringNavigation,
 };
 use crate::rule_save::destination::PolicyScope;
 
@@ -152,9 +155,26 @@ impl RulePersistence {
         interaction: &PromptInteraction,
         intent: RuleSaveIntent,
         scope: PolicyScope,
+        rule_json: Option<String>,
     ) -> Result<()> {
-        let result =
-            interaction.persist_registered_rule(*env, intent, scope, &self.node, &self.project);
+        let result = interaction.persist_registered_rule(
+            *env,
+            intent,
+            scope,
+            rule_json,
+            &self.node,
+            &self.project,
+        );
+        self.report(env, intent, scope, result)
+    }
+
+    fn report(
+        &self,
+        env: &Env,
+        intent: RuleSaveIntent,
+        scope: PolicyScope,
+        result: PromptRuleSaveResult,
+    ) -> Result<()> {
         self.report
             .borrow_back(env)?
             .call(FnArgs::from((intent, scope, result)))
@@ -165,7 +185,7 @@ struct ActivatedHost {
     steering_text: FunctionRef<bool, String>,
     finish: FunctionRef<KeyVerdict, ()>,
     persistence: RulePersistence,
-    edit_rule: FunctionRef<PolicyScope, ()>,
+    edit_rule: FunctionRef<PolicyScope, PromiseRaw<'static, Option<String>>>,
 }
 
 impl ActivatedHost {
@@ -179,7 +199,9 @@ impl ActivatedHost {
                 .create_ref()?,
             persistence: RulePersistence::from_host(host.get_named_property("persistence")?)?,
             edit_rule: host
-                .get_named_property::<Function<PolicyScope, ()>>("editRule")?
+                .get_named_property::<Function<PolicyScope, PromiseRaw<'static, Option<String>>>>(
+                    "editRule",
+                )?
                 .create_ref()?,
         })
     }
@@ -220,7 +242,7 @@ impl InputHost {
     }
 
     fn apply_activated(
-        &self,
+        self: &Rc<Self>,
         env: &Env,
         interaction: &PromptInteraction,
         action: PromptInputAction,
@@ -256,13 +278,15 @@ impl InputHost {
                     steering,
                 })?
             }
-            ActivatedAction::SaveSubcommands(scope) => {
-                activated
-                    .persistence
-                    .save(env, interaction, RuleSaveIntent::Subcommands, scope)?
-            }
+            ActivatedAction::SaveSubcommands(scope) => activated.persistence.save(
+                env,
+                interaction,
+                RuleSaveIntent::Subcommands,
+                scope,
+                None,
+            )?,
             ActivatedAction::EditRule(scope) => {
-                activated.edit_rule.borrow_back(env)?.call(scope)?
+                self.launch_editor(env, interaction, activated, scope)?
             }
         }
         Ok(true)
@@ -285,7 +309,18 @@ impl InputHost {
         };
         activated
             .persistence
-            .save(env, interaction, intent, scope)?;
+            .save(env, interaction, intent, scope, None)?;
+        self.complete_saved_review(env, interaction, activated, scope, steering)
+    }
+
+    fn complete_saved_review(
+        &self,
+        env: &Env,
+        interaction: &PromptInteraction,
+        activated: &ActivatedHost,
+        scope: PolicyScope,
+        steering: Option<String>,
+    ) -> Result<()> {
         if interaction.has_saved_approval_in(scope) && self.active(*env, interaction)? {
             activated.finish.borrow_back(env)?.call(KeyVerdict {
                 allowed: None,
@@ -293,6 +328,79 @@ impl InputHost {
                 steering,
             })?;
         }
+        Ok(())
+    }
+
+    fn launch_editor(
+        self: &Rc<Self>,
+        env: &Env,
+        interaction: &PromptInteraction,
+        activated: &ActivatedHost,
+        scope: PolicyScope,
+    ) -> Result<()> {
+        let pending = activated
+            .edit_rule
+            .borrow_back(env)
+            .and_then(|edit| edit.call(scope));
+        let scheduled =
+            pending.and_then(|pending| self.handle_editor_return(pending, interaction, scope));
+        if scheduled.is_err() {
+            interaction.end_rule_edit();
+        }
+        scheduled
+    }
+
+    fn handle_editor_return(
+        self: &Rc<Self>,
+        pending: PromiseRaw<'static, Option<String>>,
+        interaction: &PromptInteraction,
+        scope: PolicyScope,
+    ) -> Result<()> {
+        let saving = Rc::clone(self);
+        let editing = interaction.clone();
+        let finished = interaction.clone();
+        let reporting = Rc::clone(self);
+        let report_target = interaction.clone();
+        let mut saved = pending.then(move |reply| {
+            if let (Some(activated), Some(rule)) = (&saving.activated, reply.value)
+                && saving.active(reply.env, &editing)?
+            {
+                editing.take_saved_approval();
+                activated.persistence.save(
+                    &reply.env,
+                    &editing,
+                    RuleSaveIntent::Edited,
+                    scope,
+                    Some(rule),
+                )?;
+                saving.complete_saved_review(&reply.env, &editing, activated, scope, None)?;
+            }
+            Ok(())
+        })?;
+        saved
+            .finally(move |_| {
+                finished.end_rule_edit();
+                Ok(())
+            })?
+            .catch(
+                move |failure: napi::bindgen_prelude::CallbackContext<Unknown<'static>>| {
+                    if let Some(activated) = &reporting.activated
+                        && matches!(reporting.active(failure.env, &report_target), Ok(true))
+                    {
+                        let _ = activated.persistence.report(
+                            &failure.env,
+                            RuleSaveIntent::Edited,
+                            scope,
+                            PromptRuleSaveResult {
+                                outcome: RuleSaveOutcome::Failed,
+                                destination: None,
+                                count: 0,
+                            },
+                        );
+                    }
+                    Ok(())
+                },
+            )?;
         Ok(())
     }
 }
@@ -307,7 +415,7 @@ pub(crate) fn create<'env>(
     interaction: PromptInteraction,
     host: &Object,
 ) -> Result<Function<'env, String, ()>> {
-    let host = InputHost::from_host(host)?;
+    let host = Rc::new(InputHost::from_host(host)?);
     env.create_function_from_closure("handlePermissionPromptInput", move |ctx| {
         if !host.active(*ctx.env, &interaction)? {
             return Ok(());

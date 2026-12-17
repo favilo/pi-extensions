@@ -233,6 +233,7 @@ impl PromptInteraction {
         env: Env,
         intent: RuleSaveIntent,
         scope: PolicyScope,
+        rule_json: Option<String>,
         host: &NodeHost,
         project: &ProjectConfig,
     ) -> PromptRuleSaveResult {
@@ -243,7 +244,7 @@ impl PromptInteraction {
                 cwd: None,
                 tool: None,
                 scope,
-                rule_json: None,
+                rule_json,
                 subcommands: None,
             },
             || Ok((host, project)),

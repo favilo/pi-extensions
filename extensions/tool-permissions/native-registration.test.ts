@@ -726,6 +726,7 @@ test("a registered save key writes through NodeHost without a TypeScript persist
 
 test("Rust persists and completes a registered rule after the editor returns its contents", async (t) => {
   const tool = "mcp__fixture__lookup";
+  const controller = new AbortController();
   const editorScopes: string[] = [];
   const saveNotices: unknown[] = [];
   const fixture = createExportFixture(t, {
@@ -766,6 +767,10 @@ test("Rust persists and completes a registered rule after the editor returns its
           },
           async editRule(scope) {
             editorScopes.push(scope);
+            if (editorScopes.length === 2) {
+              controller.abort();
+              return '{"query":"^late$"}';
+            }
             return '{"query":"^fixture$"}';
           },
         },
@@ -789,8 +794,28 @@ test("Rust persists and completes a registered rule after the editor returns its
   assert.deepEqual(result, { result: undefined, delegated: false });
   assert.deepEqual(editorScopes, ["user"]);
   assert.deepEqual(saveNotices, [["edited", "user", "allow_current"]]);
-  const file = readFileSync(join(fixture.root, "permissions.toml"), "utf8");
-  assert.match(file, /query = "\^fixture\$"/);
+  const policyPath = join(fixture.root, "permissions.toml");
+  const saved = readFileSync(policyPath, "utf8");
+  assert.match(saved, /query = "\^fixture\$"/);
+
+  const cancelled = await fixture.callTool(
+    tool,
+    { query: "late" },
+    {
+      mode: "tui",
+      hasUI: true,
+      sessionId: "native-edited-rule-cancel",
+      signal: controller.signal,
+    },
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(cancelled, {
+    result: { block: true, reason: `User denied ${tool}.` },
+    delegated: false,
+  });
+  assert.deepEqual(editorScopes, ["user", "user"]);
+  assert.deepEqual(saveNotices, [["edited", "user", "allow_current"]]);
+  assert.equal(readFileSync(policyPath, "utf8"), saved);
 });
 
 test("Rust requires a nonempty edited rule for a registered custom review", async (t) => {
