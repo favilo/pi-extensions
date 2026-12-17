@@ -28,10 +28,29 @@ pub use text_diff::TextDiff;
 pub use ui_host::{TextRenderer, Ui};
 
 use napi::bindgen_prelude::{
-    FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, JsValue, Object, TypeName,
-    Unknown, ValidateNapiValue,
+    FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, JsValue, JsValuesTupleIntoVec,
+    Object, TypeName, Unknown, ValidateNapiValue,
 };
 use napi::{Env, Error, Result};
+
+/// Bind a JavaScript function's receiver and leading arguments. The first
+/// entry in `bind_args` is the receiver; the rest are passed to the function.
+///
+/// # Errors
+/// JavaScript function lookup or binding failed.
+pub fn bind_arguments<'env, Original, Bound, Remaining, Output>(
+    function: &Function<'env, Original, Output>,
+    bind_args: Bound,
+) -> Result<Function<'env, Remaining, Output>>
+where
+    Original: JsValuesTupleIntoVec,
+    Bound: JsValuesTupleIntoVec,
+    Remaining: JsValuesTupleIntoVec,
+{
+    let bind: Function<Bound, Function<'env, Remaining, Output>> =
+        function.get_named_property("bind")?;
+    bind.apply(function.to_unknown(), bind_args)
+}
 
 type PiFunction = FunctionRef<FnArgs<(String, Unknown<'static>)>, ()>;
 type ExecArgs = FnArgs<(String, Vec<String>)>;

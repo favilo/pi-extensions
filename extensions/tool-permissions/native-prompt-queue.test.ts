@@ -60,14 +60,8 @@ test("the WASM custom presenter finishes the Pi prompt only once", async () => {
 });
 
 test("the WASM custom presenter cancels an open prompt and removes its subscription", async () => {
-  type Present = PromptInteraction["presentCustom"];
-  type CancellationBinding = (abort: () => void) => () => void;
   const native = requireNativePackage(bundledNativePackagePath()) as {
-    PromptInteraction: new (count: number) => {
-      presentCustom(
-        ...args: [...Parameters<Present>, CancellationBinding]
-      ): ReturnType<Present>;
-    };
+    PromptInteraction: new (count: number) => PromptInteraction;
   };
   const prompt = new native.PromptInteraction(0);
   const signal = new AbortController();

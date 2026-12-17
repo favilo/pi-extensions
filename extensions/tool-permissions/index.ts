@@ -931,11 +931,10 @@ async function presentScrollablePermission(
   if (usesPiExpansion) ctx.ui.setToolsExpanded?.(true);
   if (!pinBash && !restoreToolCard) reviewId = trackPreview();
   const publishedPreview = typeof reviewId === "number";
-  let detachAbortListener: (() => void) | undefined;
   const present = () =>
     interaction.presentCustom(
       ctx.ui,
-      (tui, theme: any, keybindings: any, finish) => {
+      (tui, theme: any, keybindings: any, done) => {
         const customFactory = (ctx.ui as any)?.getEditorComponent?.();
         const isVim =
           process.env.PI_VIM_MODE === "1" ||
@@ -950,17 +949,6 @@ async function presentScrollablePermission(
           customEditorFactory: customFactory,
           vimMode: isVim,
         });
-        const onAbort = (): void =>
-          done({ allowed: false, decision: "cancel" });
-        const done = (value: PermissionResult): void => {
-          detachAbortListener?.();
-          finish(value);
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-        detachAbortListener = () =>
-          signal.removeEventListener("abort", onAbort);
-        if (signal.aborted) queueMicrotask(onAbort);
-
         const finishWithSteering = (
           result: PermissionResult,
           steering: string,
@@ -1206,6 +1194,10 @@ async function presentScrollablePermission(
         return { render, handleInput };
       },
       () => signal.aborted,
+      (cancel) => {
+        signal.addEventListener("abort", cancel, { once: true });
+        return () => signal.removeEventListener("abort", cancel);
+      },
     );
 
   try {
@@ -1223,7 +1215,6 @@ async function presentScrollablePermission(
     return await present();
   } finally {
     restoreToolCard?.();
-    detachAbortListener?.();
   }
 }
 

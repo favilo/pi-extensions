@@ -109,6 +109,11 @@ tasks:
       full suite (46 Rust and 505 TypeScript passed, 1 skipped), and lifecycle
       smoke passed. The preview smoke passed on rerun after a background
       completion event opened a second fixture prompt on the first attempt.
+      Rust now binds cancellation to the same custom-prompt completion and
+      releases the Pi abort subscription when it settles (RED 7da1ba79).
+      Custom cancellation, queued reviews, and confirmations share one typed
+      argument-binding helper. CI checks, the full suite (46 Rust and 506
+      TypeScript passed, 1 skipped), and both installed-Pi smokes passed.
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.

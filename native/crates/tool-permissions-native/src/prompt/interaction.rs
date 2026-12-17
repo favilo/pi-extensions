@@ -1,3 +1,4 @@
+use super::presenter::SubscribeCancellation;
 use super::renderer::PromptRenderModel;
 use super::rule_target::{RegisteredRule, RegisteredRuleSave, SaveInput};
 use crate::PromptQueueDecision;
@@ -463,8 +464,9 @@ impl PromptInteraction {
             Object<'static>,
         >,
         cancelled: FunctionRef<(), bool>,
+        subscribe: Option<SubscribeCancellation>,
     ) -> napi::Result<PromiseRaw<'static, Unknown<'static>>> {
-        super::presenter::present(env, self.clone(), ui, setup, cancelled)
+        super::presenter::present(env, self.clone(), ui, setup, cancelled, subscribe)
     }
 
     #[napi]

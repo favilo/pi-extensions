@@ -3,6 +3,8 @@ use napi::bindgen_prelude::{
 };
 use napi::{Env, Result};
 
+use crate::bind_arguments;
+
 /// The exact Pi TUI shapes are deliberately opaque at this boundary. These
 /// aliases keep them constrained to named adapter methods instead of leaking
 /// generic JavaScript values through interactive permission services.
@@ -17,11 +19,6 @@ type Custom = FunctionRef<FnArgs<(CustomComponentFactory,)>, HostCustomPrompt>;
 type Notify = FunctionRef<FnArgs<(String, String)>, ()>;
 type EditorComponent = FunctionRef<(), HostEditorComponent>;
 type DrawText = FnArgs<(String, u32)>;
-type BindConfirmation<'env> = Function<
-    'env,
-    FnArgs<(Object<'env>, String, String, Object<'env>)>,
-    Function<'env, (), PromiseRaw<'env, bool>>,
->;
 
 /// Draws prepared text using Pi's terminal width and styling rules.
 pub struct TextRenderer(FunctionRef<DrawText, Vec<String>>);
@@ -85,9 +82,7 @@ impl Ui {
     ) -> Result<FunctionRef<(), PromiseRaw<'static, bool>>> {
         let confirm: Function<FnArgs<(String, String, Object)>, PromiseRaw<bool>> =
             ui.get_named_property("confirm")?;
-        let bind: BindConfirmation<'_> = confirm.get_named_property("bind")?;
-        bind.apply(confirm, FnArgs::from((ui, title, body, options)))?
-            .create_ref()
+        bind_arguments(&confirm, FnArgs::from((ui, title, body, options)))?.create_ref()
     }
 
     /// Captures all interactive capabilities when this session supplies a UI.

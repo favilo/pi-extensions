@@ -2,6 +2,8 @@ use napi::bindgen_prelude::{
     FnArgs, Function, FunctionRef, JsObjectValue, Object, PromiseRaw, Unknown,
 };
 use napi::{Env, JsValue, Result};
+use pi_api::bind_arguments;
+use std::{cell::RefCell, rc::Rc};
 
 use super::interaction::PromptInteraction;
 
@@ -12,6 +14,9 @@ type SetupArgs = FnArgs<(
     Unknown<'static>,
 )>;
 type PromptResult = PromiseRaw<'static, Unknown<'static>>;
+type Finish = FunctionRef<FnArgs<(Object<'static>,)>, ()>;
+pub(super) type SubscribeCancellation = FunctionRef<Unknown<'static>, Function<'static, (), ()>>;
+type Subscription = Rc<RefCell<Option<FunctionRef<(), ()>>>>;
 
 pub(crate) fn present(
     env: Env,
@@ -19,18 +24,37 @@ pub(crate) fn present(
     ui: Object,
     setup: FunctionRef<SetupArgs, Object<'static>>,
     cancelled: FunctionRef<(), bool>,
+    subscribe: Option<SubscribeCancellation>,
 ) -> Result<PromptResult> {
-    let pending = show(env, interaction.clone(), ui, setup, cancelled);
+    let subscription = Subscription::default();
+    let pending = show(
+        env,
+        interaction.clone(),
+        ui,
+        setup,
+        cancelled,
+        subscribe,
+        Rc::clone(&subscription),
+    );
     match pending {
-        Ok(mut pending) => pending.finally(move |_| {
+        Ok(mut pending) => pending.finally(move |env| {
             interaction.take_settlement();
-            Ok(())
+            release_subscription(&env, &subscription)
         }),
         Err(error) => {
             interaction.take_settlement();
+            release_subscription(&env, &subscription)?;
             Err(error)
         }
     }
+}
+
+fn release_subscription(env: &Env, subscription: &Subscription) -> Result<()> {
+    let unsubscribe = subscription.borrow_mut().take();
+    if let Some(unsubscribe) = unsubscribe {
+        unsubscribe.borrow_back(env)?.call(())?;
+    }
+    Ok(())
 }
 
 fn show(
@@ -39,6 +63,8 @@ fn show(
     ui: Object,
     setup: FunctionRef<SetupArgs, Object<'static>>,
     cancelled: FunctionRef<(), bool>,
+    subscribe: Option<SubscribeCancellation>,
+    subscription: Subscription,
 ) -> Result<PromptResult> {
     if !interaction.is_open() || cancelled.borrow_back(&env)?.call(())? {
         interaction.take_settlement();
@@ -53,6 +79,16 @@ fn show(
                 return create_component(*ctx.env, None);
             }
             let complete = bind_completion(ctx.env, interaction.clone(), finish.create_ref()?)?;
+            if let Some(subscribe) = &subscribe {
+                let cancel: Function<(), ()> =
+                    bind_arguments(&complete, FnArgs::from(((), cancellation(*ctx.env)?)))?;
+                let unsubscribe = subscribe.borrow_back(ctx.env)?.call(cancel.to_unknown())?;
+                subscription.replace(Some(unsubscribe.create_ref()?));
+                if !interaction.is_open() || cancelled.borrow_back(ctx.env)?.call(())? {
+                    cancel.call(())?;
+                    return create_component(*ctx.env, None);
+                }
+            }
             let bindings = setup.borrow_back(ctx.env)?.call(FnArgs::from((
                 ctx.get(0)?,
                 ctx.get(1)?,
@@ -69,7 +105,7 @@ fn show(
 fn bind_completion<'env>(
     env: &'env Env,
     interaction: PromptInteraction,
-    finish: FunctionRef<FnArgs<(Object<'static>,)>, ()>,
+    finish: Finish,
 ) -> Result<Function<'env, Object<'static>, ()>> {
     env.create_function_from_closure("finishPermissionPrompt", move |ctx| {
         if interaction.take_settlement() {

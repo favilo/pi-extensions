@@ -148,6 +148,7 @@ export type PromptInteraction = {
     ui: PermissionContext["ui"],
     setup: PromptSetup,
     cancelled: () => boolean,
+    subscribeCancellation?: (cancel: () => void) => () => void,
   ): Promise<PermissionResult>;
   createInputHandler(host: PromptInputHost): (data: string) => void;
   createRenderer(
@@ -282,8 +283,9 @@ export function createPromptInteraction(
   let subcommandsOpen = false;
   const selected = Array.from({ length: subcommandCount }, () => true);
   const fallback: FallbackPromptInteraction = {
-    async presentCustom(ui, setup, cancelled) {
+    async presentCustom(ui, setup, cancelled, subscribeCancellation) {
       const cancellation = { allowed: false, decision: "cancel" } as const;
+      let unsubscribe: (() => void) | undefined;
       try {
         if (!open || cancelled()) return cancellation;
         if (!ui.custom) throw new Error("Custom Pi UI is unavailable.");
@@ -293,18 +295,25 @@ export function createPromptInteraction(
             finish(cancellation);
             return { render: () => [], invalidate() {} };
           }
+          const complete = (outcome: PermissionResult): void => {
+            if (!open) return;
+            open = false;
+            finish(outcome);
+          };
+          unsubscribe = subscribeCancellation?.(() => complete(cancellation));
+          if (!open || cancelled()) {
+            complete(cancellation);
+            return { render: () => [], invalidate() {} };
+          }
           return {
-            ...setup(tui, theme, keys, (outcome) => {
-              if (!open) return;
-              open = false;
-              finish(outcome);
-            }),
+            ...setup(tui, theme, keys, complete),
             focused: false,
             invalidate() {},
           };
         });
       } finally {
         open = false;
+        unsubscribe?.();
       }
     },
     createInputHandler(host) {

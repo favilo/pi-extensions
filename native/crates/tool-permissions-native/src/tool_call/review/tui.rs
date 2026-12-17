@@ -15,7 +15,7 @@ use napi::bindgen_prelude::{
 use napi::{Env, JsValue, Result};
 use napi_derive::napi;
 use parking_lot::Mutex;
-use pi_api::{NodeHost, ScopedPi};
+use pi_api::{NodeHost, ScopedPi, bind_arguments};
 use std::{rc::Rc, sync::Arc};
 
 #[napi(
@@ -59,11 +59,6 @@ impl ReviewRequest {
 
 type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>, Option<Object<'static>>)>;
 type ReviewPromise = PromiseRaw<'static, TuiOutcome>;
-type BindReview<'env> = Function<
-    'env,
-    FnArgs<((), ReviewRequest, Unknown<'static>, Object<'env>)>,
-    Function<'env, (), ReviewPromise>,
->;
 
 pub(crate) struct TuiPresenter {
     present_review: FunctionRef<ReviewArguments, ReviewPromise>,
@@ -234,9 +229,8 @@ impl TuiPresenter {
                             interaction.clone(),
                             steering_target.clone(),
                         )?;
-                        let bind: BindReview = present.get_named_property("bind")?;
-                        bind.apply(
-                            present,
+                        bind_arguments(
+                            &present,
                             FnArgs::from(((), review, context.to_unknown(), activation)),
                         )?
                         .create_ref()
