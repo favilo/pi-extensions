@@ -681,8 +681,9 @@ test("a registered save key writes through NodeHost without a TypeScript persist
         }),
         editorMode: () => "plain" as const,
         cancelled: () => activation.signal.aborted,
-        dispatch: () => assert.fail("unexpected compatibility dispatch"),
         activated: {
+          redraw: () => assert.fail("unexpected redraw"),
+          forwardToEditor: () => assert.fail("unexpected editor input"),
           steeringText: () => "",
           finish: (verdict: NativeReviewIntent) => {
             outcome = verdict;
@@ -752,8 +753,9 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
         }),
         editorMode: () => "plain" as const,
         cancelled: () => activation.signal.aborted,
-        dispatch: () => assert.fail("unexpected compatibility dispatch"),
         activated: {
+          redraw: () => assert.fail("unexpected redraw"),
+          forwardToEditor: () => assert.fail("unexpected editor input"),
           steeringText: () => "",
           finish: (verdict: NativeReviewIntent) => {
             outcome = verdict;

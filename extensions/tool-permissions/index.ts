@@ -1117,6 +1117,12 @@ async function presentScrollablePermission(
             .finally(() => interaction.endRuleEdit());
         };
 
+        const redraw = (): void => tui.requestRender();
+        const forwardToEditor = (data: string, focused: boolean): void => {
+          steeringEditor.focused = focused;
+          steeringEditor.handleInput(data);
+          redraw();
+        };
         const dispatch = (
           action: PromptInputAction,
           data: string,
@@ -1124,12 +1130,10 @@ async function presentScrollablePermission(
         ): void => {
           switch (action) {
             case "redraw":
-              tui.requestRender();
+              redraw();
               return;
             case "forward_to_editor":
-              steeringEditor.focused = focused;
-              steeringEditor.handleInput(data);
-              tui.requestRender();
+              forwardToEditor(data, focused);
               return;
             case "allow":
               done({ allowed: true, decision: "allow_once" });
@@ -1226,29 +1230,32 @@ async function presentScrollablePermission(
           },
           editorMode,
           cancelled: () => signal.aborted,
-          dispatch,
-          activated: activation
+          ...(activation
             ? {
-                steeringText(focused) {
-                  steeringEditor.focused = focused;
-                  return steeringEditor.getValue();
-                },
-                finish: done,
-                persistence: {
-                  nodeHost,
-                  projectConfig: piProjectConfig,
-                  report(intent, scope, result) {
-                    if (intent === "subcommands")
-                      reportSubcommandSave(scope, result);
-                    else reportReviewedSave(intent, scope, result);
+                activated: {
+                  redraw,
+                  forwardToEditor,
+                  steeringText(focused) {
+                    steeringEditor.focused = focused;
+                    return steeringEditor.getValue();
+                  },
+                  finish: done,
+                  persistence: {
+                    nodeHost,
+                    projectConfig: piProjectConfig,
+                    report(intent, scope, result) {
+                      if (intent === "subcommands")
+                        reportSubcommandSave(scope, result);
+                      else reportReviewedSave(intent, scope, result);
+                    },
+                  },
+                  editor: {
+                    launch: (path) => launchExternalEditor(tui, path),
+                    report: (message, level) => ctx.ui.notify?.(message, level),
                   },
                 },
-                editor: {
-                  launch: (path) => launchExternalEditor(tui, path),
-                  report: (message, level) => ctx.ui.notify?.(message, level),
-                },
               }
-            : undefined,
+            : { dispatch }),
         });
         return { render, handleInput };
       },

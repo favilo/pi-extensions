@@ -126,7 +126,6 @@ test("WASM drives activated steering without a generic TypeScript dispatcher", (
     }),
     editorMode: () => "plain" as const,
     cancelled: () => false,
-    dispatch: (action: string) => actions.push(`legacy:${action}`),
     activated: {
       redraw: () => actions.push("redraw"),
       forwardToEditor: (data: string, focused: boolean) =>
@@ -178,8 +177,9 @@ test("WASM resolves activated rule keys to typed operations without legacy dispa
     }),
     editorMode: () => "plain" as const,
     cancelled: () => false,
-    dispatch: (action: string) => effects.push(["legacy", action]),
     activated: {
+      redraw: () => assert.fail("unexpected redraw"),
+      forwardToEditor: () => assert.fail("unexpected editor input"),
       steeringText: () => editorText,
       finish: (outcome: unknown) => effects.push(["finish", outcome]),
       persistence: {

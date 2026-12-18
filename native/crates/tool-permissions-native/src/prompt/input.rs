@@ -215,6 +215,8 @@ impl RuleEditorHost {
 }
 
 struct ActivatedHost {
+    redraw: FunctionRef<(), ()>,
+    forward_to_editor: FunctionRef<FnArgs<(String, bool)>, ()>,
     steering_text: FunctionRef<bool, String>,
     finish: FunctionRef<KeyVerdict, ()>,
     persistence: RulePersistence,
@@ -224,6 +226,12 @@ struct ActivatedHost {
 impl ActivatedHost {
     fn from_host(host: Object) -> Result<Self> {
         Ok(Self {
+            redraw: host
+                .get_named_property::<Function<(), ()>>("redraw")?
+                .create_ref()?,
+            forward_to_editor: host
+                .get_named_property::<Function<FnArgs<(String, bool)>, ()>>("forwardToEditor")?
+                .create_ref()?,
             steering_text: host
                 .get_named_property::<Function<bool, String>>("steeringText")?
                 .create_ref()?,
@@ -240,8 +248,12 @@ struct InputHost {
     decode: FunctionRef<String, Object<'static>>,
     editor_mode: FunctionRef<(), SteeringEditorMode>,
     cancelled: FunctionRef<(), bool>,
-    dispatch: FunctionRef<Dispatch, ()>,
-    activated: Option<ActivatedHost>,
+    actions: InputActions,
+}
+
+enum InputActions {
+    Legacy(FunctionRef<Dispatch, ()>),
+    Activated(Box<ActivatedHost>),
 }
 
 impl InputHost {
@@ -256,14 +268,23 @@ impl InputHost {
             cancelled: host
                 .get_named_property::<Function<(), bool>>("cancelled")?
                 .create_ref()?,
-            dispatch: host
-                .get_named_property::<Function<Dispatch, ()>>("dispatch")?
-                .create_ref()?,
-            activated: host
-                .get::<Object>("activated")?
-                .map(ActivatedHost::from_host)
-                .transpose()?,
+            actions: match host.get::<Object>("activated")? {
+                Some(adapter) => {
+                    InputActions::Activated(Box::new(ActivatedHost::from_host(adapter)?))
+                }
+                None => InputActions::Legacy(
+                    host.get_named_property::<Function<Dispatch, ()>>("dispatch")?
+                        .create_ref()?,
+                ),
+            },
         })
+    }
+
+    fn activated(&self) -> Option<&ActivatedHost> {
+        match &self.actions {
+            InputActions::Activated(host) => Some(host),
+            InputActions::Legacy(_) => None,
+        }
     }
 
     fn active(&self, env: Env, interaction: &PromptInteraction) -> Result<bool> {
@@ -278,7 +299,7 @@ impl InputHost {
         focused: bool,
     ) -> Result<bool> {
         let (Some(activated), Some(mut action)) =
-            (&self.activated, ActivatedAction::from_input(action))
+            (self.activated(), ActivatedAction::from_input(action))
         else {
             return Ok(false);
         };
@@ -426,14 +447,14 @@ impl InputHost {
         })?;
         saved
             .finally(move |env| {
-                if let Some(activated) = &cleanup.activated {
+                if let Some(activated) = cleanup.activated() {
                     file.remove(&env, activated.persistence.node.file_system());
                 }
                 finished.end_rule_edit();
                 Ok(())
             })?
             .catch::<Unknown<'static>, (), _>(move |failure| {
-                if let Some(activated) = &reporting.activated
+                if let Some(activated) = reporting.activated()
                     && matches!(reporting.active(failure.env, &report_target), Ok(true))
                 {
                     let message = failure
@@ -461,7 +482,7 @@ impl InputHost {
         scope: PolicyScope,
         file: &RuleEditorFile,
     ) -> Result<()> {
-        let Some(activated) = &self.activated else {
+        let Some(activated) = self.activated() else {
             return Ok(());
         };
         let rule = file.read(env, activated.persistence.node.file_system())?;
@@ -528,9 +549,19 @@ pub(crate) fn create<'env>(
             {
                 return Ok(());
             }
-            host.dispatch
-                .borrow_back(ctx.env)?
-                .call(FnArgs::from((action, data, focused)))?;
+            match &host.actions {
+                InputActions::Legacy(dispatch) => dispatch
+                    .borrow_back(ctx.env)?
+                    .call(FnArgs::from((action, data, focused)))?,
+                InputActions::Activated(ui) => match action {
+                    PromptInputAction::Redraw => ui.redraw.borrow_back(ctx.env)?.call(())?,
+                    PromptInputAction::ForwardToEditor => ui
+                        .forward_to_editor
+                        .borrow_back(ctx.env)?
+                        .call(FnArgs::from((data, focused)))?,
+                    _ => return Err(napi::Error::from_reason("Unrouted activated prompt action")),
+                },
+            }
         }
         Ok(())
     })

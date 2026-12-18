@@ -115,24 +115,32 @@ type PromptInputHost = {
   decode(data: string): PromptKeys;
   editorMode(): SteeringEditorMode;
   cancelled(): boolean;
-  dispatch(action: PromptInputAction, data: string, focused: boolean): void;
-  /** Activated reviews use typed effects instead of legacy policy dispatch. */
-  activated?: {
-    steeringText(focused: boolean): string;
-    finish(outcome: PresentedPermissionResult): void;
-    persistence: {
-      nodeHost: NativeNodeHost;
-      projectConfig: NativeProjectConfig;
-      report(
-        intent: RuleSaveIntent,
-        scope: PolicyScope,
-        result: PromptRuleSaveResult,
-      ): void;
-    };
-    editor: {
-      launch(path: string): Promise<boolean>;
-      report(message: string, level: "warning" | "error"): void;
-    };
+} & (
+  | {
+      dispatch(action: PromptInputAction, data: string, focused: boolean): void;
+      activated?: never;
+    }
+  | { dispatch?: never; activated: ActivatedPromptHost }
+);
+
+/** Pi UI capabilities for Rust-owned registered reviews. */
+type ActivatedPromptHost = {
+  redraw(): void;
+  forwardToEditor(data: string, focused: boolean): void;
+  steeringText(focused: boolean): string;
+  finish(outcome: PresentedPermissionResult): void;
+  persistence: {
+    nodeHost: NativeNodeHost;
+    projectConfig: NativeProjectConfig;
+    report(
+      intent: RuleSaveIntent,
+      scope: PolicyScope,
+      result: PromptRuleSaveResult,
+    ): void;
+  };
+  editor: {
+    launch(path: string): Promise<boolean>;
+    report(message: string, level: "warning" | "error"): void;
   };
 };
 
@@ -347,7 +355,7 @@ export function createPromptInteraction(
         if (!open || host.cancelled()) return;
         const action = routeFallbackInput(fallback, host, keys, data);
         if (action && open && !host.cancelled())
-          host.dispatch(action, data, this?.focused === true);
+          host.dispatch?.(action, data, this?.focused === true);
       };
     },
     createRenderer(model, painter) {
