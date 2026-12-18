@@ -47,7 +47,13 @@ The Rust registration bridge still carries TypeScript callbacks that mix host OS
 
 1. Preserve the now-tested TOML compatibility route and the fallback for order-dependent mixed-field rules when narrowing delegation. Do not rewrite policy files or reinterpret metadata. Keep the presentation fallback when the context lacks capabilities or session identity needed by the native review queue.
 2. Narrow the remaining compatibility authorizer as parity permits. The subagent path is already separate and remains deferred to e24. Exports share the native compatibility precheck: an already-matched deny does not delegate because of a later, unreachable rule. Keep delegation for unresolved TOML differences and reached mixed-field rules whose behavior depends on field order; do not turn an unsupported deny into a non-match or change the policy dialect.
-3. Keep Pi's presentation and editor primitives. Rust now queues registered rich prompts when a session identity is available. Narrow the remaining presentation and preview adapter and remove superseded callbacks after parity passes. Keep the TypeScript paths required by compatibility and deferred subagent behavior.
+3. Keep Pi's presentation and editor primitives. Activated rich reviews now use Rust-owned queueing, preview placement and restoration, shortcut selection, and theme calls. The no-session path still uses the legacy presenter. Do not remove its steering or preview callbacks while compatibility or deferred subagents call them.
+
+Native registration can run without `authorizeToolCall` and fails closed on a
+request that would need it. This is not permission to omit the callback in
+production: the known parser, ordering, and context cases still use it. Closing
+this story requires parity for the retained cases or explicit exceptions in the
+acceptance criteria. The loader-only story must not silently drop them.
 4. Verify and accept e19s09 before e19s06 (loader-only handoff), then e19s07 (WASM trap handling).
 
 Windows end-to-end verification and changes to UNC and trusted non-POSIX path behavior are deferred at the user's direction. Retain their existing fallback and revisit if a user reports a problem.

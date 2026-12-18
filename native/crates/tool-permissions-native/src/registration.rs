@@ -47,10 +47,9 @@ impl<'env> RegistrationBridge<'env> {
             .source()
             .ok_or_else(|| Error::from_reason("authorizeToolCall bridge is unavailable"))?;
         let callback = source
-            .get_named_property::<Function<AuthorizationArgs, Unknown<'static>>>(
-                "authorizeToolCall",
-            )?
-            .create_ref()?;
+            .get::<Function<AuthorizationArgs, Unknown<'static>>>("authorizeToolCall")?
+            .map(|method| method.create_ref())
+            .transpose()?;
         let authorization = Rc::new(ToolAuthorization {
             project,
             node,
@@ -237,7 +236,7 @@ struct ToolAuthorization {
     diff: Option<TextDiff>,
     edit: Option<EditEngine>,
     catalog: ToolCatalog,
-    fallback: Authorizer,
+    fallback: Option<Authorizer>,
     subagent: Option<Authorizer>,
 }
 
@@ -249,7 +248,16 @@ impl ToolAuthorization {
         context: Unknown<'static>,
         active: impl Fn() -> bool + 'static,
     ) -> Result<PendingToolCall> {
-        Self::invoke_authorizer(&self.fallback, env, event, context, active)
+        if !active() {
+            return closed_session(env);
+        }
+        let Some(callback) = &self.fallback else {
+            return PromiseRaw::resolve(
+                &env,
+                Either3::A(blocked(env, "Permission compatibility is unavailable.")?),
+            );
+        };
+        Self::invoke_authorizer(callback, env, event, context, active)
     }
 
     fn delegate_subagent(

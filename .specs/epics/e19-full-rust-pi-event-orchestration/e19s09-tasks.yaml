@@ -157,7 +157,11 @@ tasks:
       604dc395). Pi applies the card operation and supplies a restoration
       callback. Rust calls it once on queue settlement, even if the presenter
       never resolves after cancellation (RED ddfa31fb). Legacy selection and
-      cleanup are unchanged. The queued-edit smoke and per-tool
+      cleanup are unchanged. The activated presenter now skips legacy rule
+      construction and calls Pi's theme directly through pi_api::ThemeText
+      (RED 82bbfa3c). Native registration no longer requires the compatibility
+      authorizer; unsupported calls block when it is absent (RED be438341).
+      Production still supplies it for known parity cases. The queued-edit smoke and per-tool
       rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
