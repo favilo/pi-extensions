@@ -800,6 +800,26 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
     registeredTools: [tool],
     async presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
+      const painter = {
+        styled: (_style: string, text: string) => [text],
+        body: () => [],
+        editor: () => [],
+        editorMode: () => "plain" as const,
+        hasMessage: () => false,
+        text: {
+          body: "Prepared in Rust",
+          theme: {
+            prefix: "pi",
+            fg(color: string, text: string) {
+              return `${this.prefix}:${color}:${text}`;
+            },
+            bold(text: string) {
+              return `${this.prefix}:bold:${text}`;
+            },
+          },
+          wrap: (text: string) => [text],
+        },
+      };
       const render = activation.interaction.createRenderer(
         {
           title: "Custom review",
@@ -808,13 +828,7 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
           publishedPreview: false,
           subcommands: [],
         },
-        {
-          styled: (_style, text) => [text],
-          body: () => [],
-          editor: () => [],
-          editorMode: () => "plain",
-          hasMessage: () => false,
-        },
+        painter,
       );
       renderedHints.push(render(120).join("\n"));
       let outcome: NativeReviewIntent = { decision: "deny" };
@@ -889,6 +903,8 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
     },
   );
 
+  assert.match(renderedHints.join("\n"), /pi:accent:pi:bold:Custom review/);
+  assert.match(renderedHints.join("\n"), /Prepared in Rust/);
   assert.match(renderedHints.join("\n"), /Ctrl\+E edit repo rule/);
   assert.doesNotMatch(renderedHints.join("\n"), /allow\+save/);
   assert.deepEqual(result, { result: undefined, delegated: false });
