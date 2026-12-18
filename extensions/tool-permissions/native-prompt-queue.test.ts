@@ -107,17 +107,17 @@ const noRuleDestination = {
   trustEntry: () => null,
 };
 
-test("WASM settles an activated steering denial without dispatching a policy action to TypeScript", () => {
+test("WASM drives activated steering without a generic TypeScript dispatcher", () => {
   const prompt = createPromptInteraction(0);
   const verdicts: unknown[] = [];
   const actions: string[] = [];
   const host = {
-    decode: () => ({
+    decode: (key: string) => ({
       expand: false,
-      tab: false,
+      tab: key === "tab",
       escape: false,
       approve: false,
-      deny: true,
+      deny: key === "deny",
       saveUser: false,
       saveProject: false,
       editUserRule: false,
@@ -126,8 +126,11 @@ test("WASM settles an activated steering denial without dispatching a policy act
     }),
     editorMode: () => "plain" as const,
     cancelled: () => false,
-    dispatch: (action: string) => actions.push(action),
+    dispatch: (action: string) => actions.push(`legacy:${action}`),
     activated: {
+      redraw: () => actions.push("redraw"),
+      forwardToEditor: (data: string, focused: boolean) =>
+        actions.push(`editor:${data}:${focused}`),
       steeringText: () => "  choose another file  ",
       finish: (outcome: unknown) => verdicts.push(outcome),
       persistence: {
@@ -142,13 +145,18 @@ test("WASM settles an activated steering denial without dispatching a policy act
     },
   };
 
-  prompt.navigateSteering("tab", "plain");
-  prompt.createInputHandler(host)("deny");
+  const component = {
+    focused: true,
+    handleInput: prompt.createInputHandler(host),
+  };
+  component.handleInput("tab");
+  component.handleInput("x");
+  component.handleInput("deny");
 
   assert.deepEqual(verdicts, [
     { allowed: false, decision: "deny", steering: "choose another file" },
   ]);
-  assert.deepEqual(actions, []);
+  assert.deepEqual(actions, ["redraw", "editor:x:true"]);
 });
 
 test("WASM resolves activated rule keys to typed operations without legacy dispatch", () => {
