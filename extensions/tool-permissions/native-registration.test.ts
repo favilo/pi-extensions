@@ -732,11 +732,29 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
   const tool = "mcp__fixture__lookup";
   const controller = new AbortController();
   const openedFiles: string[] = [];
+  const renderedHints: string[] = [];
   const saveNotices: unknown[] = [];
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     async presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
+      const render = activation.interaction.createRenderer(
+        {
+          title: "Custom review",
+          canSave: true, // Presenter metadata must not enable quick saves.
+          editOnly: false,
+          publishedPreview: false,
+          subcommands: [],
+        },
+        {
+          styled: (_style, text) => [text],
+          body: () => [],
+          editor: () => [],
+          editorMode: () => "plain",
+          hasMessage: () => false,
+        },
+      );
+      renderedHints.push(render(120).join("\n"));
       let outcome: NativeReviewIntent = { decision: "deny" };
       const host = {
         decode: (key: string) => ({
@@ -809,6 +827,8 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
     },
   );
 
+  assert.match(renderedHints.join("\n"), /Ctrl\+E edit repo rule/);
+  assert.doesNotMatch(renderedHints.join("\n"), /allow\+save/);
   assert.deepEqual(result, { result: undefined, delegated: false });
   assert.equal(openedFiles.length, 1);
   assert.equal(existsSync(openedFiles[0]), false);
