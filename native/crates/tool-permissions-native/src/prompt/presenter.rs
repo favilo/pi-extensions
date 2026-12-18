@@ -39,20 +39,20 @@ pub(crate) fn present(
     match pending {
         Ok(mut pending) => pending.finally(move |env| {
             interaction.take_settlement();
-            release_subscription(&env, &subscription)
+            release_subscription(env, &subscription)
         }),
         Err(error) => {
             interaction.take_settlement();
-            release_subscription(&env, &subscription)?;
+            release_subscription(env, &subscription)?;
             Err(error)
         }
     }
 }
 
-fn release_subscription(env: &Env, subscription: &Subscription) -> Result<()> {
+fn release_subscription(env: Env, subscription: &Subscription) -> Result<()> {
     let unsubscribe = subscription.borrow_mut().take();
     if let Some(unsubscribe) = unsubscribe {
-        unsubscribe.borrow_back(env)?.call(())?;
+        unsubscribe.borrow_back(&env)?.call(())?;
     }
     Ok(())
 }
@@ -102,11 +102,11 @@ fn show(
     custom.apply(ui, FnArgs::from((factory,)))
 }
 
-fn bind_completion<'env>(
-    env: &'env Env,
+fn bind_completion(
+    env: &Env,
     interaction: PromptInteraction,
     finish: Finish,
-) -> Result<Function<'env, Object<'static>, ()>> {
+) -> Result<Function<'_, Object<'static>, ()>> {
     env.create_function_from_closure("finishPermissionPrompt", move |ctx| {
         if interaction.take_settlement() {
             finish

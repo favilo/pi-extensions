@@ -65,13 +65,13 @@ pub(super) struct RuleEditorFile {
 }
 
 impl RuleEditorFile {
-    pub(super) fn create(env: &Env, fs: &NodeFileSystem, buffer: RuleEditorBuffer) -> Result<Self> {
-        let prefix = fs.join(env, fs.tmpdir(env)?, "pi-allow-pattern-")?;
-        let directory = fs.mkdtemp(env, prefix)?;
+    pub(super) fn create(env: Env, fs: &NodeFileSystem, buffer: &RuleEditorBuffer) -> Result<Self> {
+        let prefix = fs.join(&env, fs.tmpdir(&env)?, "pi-allow-pattern-")?;
+        let directory = fs.mkdtemp(&env, prefix)?;
         let path = fs
-            .join(env, directory.clone(), "rule.txt")
+            .join(&env, directory.clone(), "rule.txt")
             .and_then(|path| {
-                fs.write_file(env, &path, &buffer.text)?;
+                fs.write_file(&env, &path, &buffer.text)?;
                 Ok(path)
             });
         match path {
@@ -81,14 +81,14 @@ impl RuleEditorFile {
                 edit_only: buffer.edit_only,
             }),
             Err(error) => {
-                let _ = fs.rm(env, &directory, true, true);
+                let _ = fs.rm(&env, &directory, true, true);
                 Err(error)
             }
         }
     }
 
-    pub(super) fn read(&self, env: &Env, fs: &NodeFileSystem) -> Result<EditedRule> {
-        let source = fs.read_file(env, &self.path, "utf8")?;
+    pub(super) fn read(&self, env: Env, fs: &NodeFileSystem) -> Result<EditedRule> {
+        let source = fs.read_file(&env, &self.path, "utf8")?;
         let Some(line) = source
             .lines()
             .map(trim_editor_text)
@@ -99,7 +99,7 @@ impl RuleEditorFile {
         let Ok(Value::Object(rule)) = serde_json::from_str(line) else {
             return Ok(EditedRule::None);
         };
-        let regex = JsRegExp::from_env(env)?;
+        let regex = JsRegExp::from_env(&env)?;
         if !rule.values().all(|value| {
             value
                 .as_str()
@@ -114,8 +114,8 @@ impl RuleEditorFile {
         })
     }
 
-    pub(super) fn remove(&self, env: &Env, fs: &NodeFileSystem) {
-        let _ = fs.rm(env, &self.directory, true, true);
+    pub(super) fn remove(&self, env: Env, fs: &NodeFileSystem) {
+        let _ = fs.rm(&env, &self.directory, true, true);
     }
 }
 

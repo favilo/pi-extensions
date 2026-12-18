@@ -44,10 +44,10 @@ impl DirectText {
         })
     }
 
-    fn wrap(&self, env: &Env, text: String, width: u32) -> Result<Vec<String>> {
-        let prefix = self.theme.color(env, "muted", "… ".to_owned())?;
+    fn wrap(&self, env: Env, text: String, width: u32) -> Result<Vec<String>> {
+        let prefix = self.theme.color(&env, "muted", "… ".to_owned())?;
         self.wrap
-            .borrow_back(env)?
+            .borrow_back(&env)?
             .call(FnArgs::from((text, width, prefix)))
     }
 }
@@ -63,7 +63,7 @@ enum PromptText {
 impl PromptText {
     fn styled(
         &self,
-        env: &Env,
+        env: Env,
         style: PromptStyle,
         text: String,
         width: u32,
@@ -74,21 +74,21 @@ impl PromptText {
                     PromptStyle::Heading => {
                         direct
                             .theme
-                            .color(env, "accent", direct.theme.bold(env, text)?)?
+                            .color(&env, "accent", direct.theme.bold(&env, text)?)?
                     }
-                    PromptStyle::Muted => direct.theme.color(env, "muted", text)?,
-                    PromptStyle::Dim => direct.theme.color(env, "dim", text)?,
-                    PromptStyle::Success => direct.theme.color(env, "success", text)?,
+                    PromptStyle::Muted => direct.theme.color(&env, "muted", text)?,
+                    PromptStyle::Dim => direct.theme.color(&env, "dim", text)?,
+                    PromptStyle::Success => direct.theme.color(&env, "success", text)?,
                 };
                 direct.wrap(env, text, width)
             }
             Self::Legacy { styled, .. } => styled
-                .borrow_back(env)?
+                .borrow_back(&env)?
                 .call(FnArgs::from((style, text, width))),
         }
     }
 
-    fn body(&self, env: &Env, width: u32) -> Result<Vec<String>> {
+    fn body(&self, env: Env, width: u32) -> Result<Vec<String>> {
         match self {
             Self::Direct(direct) => {
                 let mut lines = Vec::new();
@@ -97,7 +97,7 @@ impl PromptText {
                 }
                 Ok(lines)
             }
-            Self::Legacy { body, .. } => body.borrow_back(env)?.call(width),
+            Self::Legacy { body, .. } => body.borrow_back(&env)?.call(width),
         }
     }
 }
@@ -158,7 +158,7 @@ pub(crate) fn create<'env>(
                 &interaction,
                 commands,
                 model.call_reference.as_deref(),
-                |style, text| painter.text.styled(ctx.env, style, text, width),
+                |style, text| painter.text.styled(*ctx.env, style, text, width),
             );
         }
         render_review(*ctx.env, &interaction, &model, &painter, width)
@@ -210,7 +210,7 @@ fn render_review(
     painter: &PromptPainter,
     width: u32,
 ) -> Result<Vec<String>> {
-    let style = |color, text| painter.text.styled(&env, color, text, width);
+    let style = |color, text| painter.text.styled(env, color, text, width);
     let mut lines = style(PromptStyle::Heading, model.title.clone())?;
     if let Some(reference) = &model.call_reference {
         lines.extend(style(PromptStyle::Muted, reference.clone())?);
@@ -226,7 +226,7 @@ fn render_review(
             "Review permission preview above in terminal scrollback.".to_owned(),
         )?);
     } else {
-        lines.extend(painter.text.body(&env, content_width)?);
+        lines.extend(painter.text.body(env, content_width)?);
     }
     lines.push(String::new());
     let (mode, has_message) = if interaction.is_steering() {

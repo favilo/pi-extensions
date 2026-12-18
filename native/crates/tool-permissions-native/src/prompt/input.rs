@@ -170,14 +170,14 @@ impl RulePersistence {
 
     fn save(
         &self,
-        env: &Env,
+        env: Env,
         interaction: &PromptInteraction,
         intent: RuleSaveIntent,
         scope: PolicyScope,
         rule_json: Option<String>,
     ) -> Result<()> {
         let result = interaction.persist_registered_rule(
-            *env,
+            env,
             intent,
             scope,
             rule_json,
@@ -189,13 +189,13 @@ impl RulePersistence {
 
     fn report(
         &self,
-        env: &Env,
+        env: Env,
         intent: RuleSaveIntent,
         scope: PolicyScope,
         result: PromptRuleSaveResult,
     ) -> Result<()> {
         self.report
-            .borrow_back(env)?
+            .borrow_back(&env)?
             .call(FnArgs::from((intent, scope, result)))
     }
 }
@@ -225,9 +225,9 @@ impl RuleEditorHost {
         })
     }
 
-    fn report(&self, env: &Env, message: String, level: EditorNoticeLevel) -> Result<()> {
+    fn report(&self, env: Env, message: String, level: EditorNoticeLevel) -> Result<()> {
         self.report
-            .borrow_back(env)?
+            .borrow_back(&env)?
             .call(FnArgs::from((message, level)))
     }
 }
@@ -311,7 +311,7 @@ impl InputHost {
 
     fn apply_activated(
         self: &Rc<Self>,
-        env: &Env,
+        env: Env,
         interaction: &PromptInteraction,
         action: PromptInputAction,
         focused: bool,
@@ -322,7 +322,7 @@ impl InputHost {
             return Ok(false);
         };
         let steering = if let Some(steering_action) = action.take_steering_action() {
-            let text = activated.steering_text.borrow_back(env)?.call(focused)?;
+            let text = activated.steering_text.borrow_back(&env)?.call(focused)?;
             let Some(submission) = interaction
                 .steering_submission(steering_action, trim_editor_text(&text).to_owned())
             else {
@@ -332,19 +332,19 @@ impl InputHost {
         } else {
             None
         };
-        if !self.active(*env, interaction)? {
+        if !self.active(env, interaction)? {
             return Ok(true);
         }
         match action {
             ActivatedAction::SaveReviewed(scope, _) => {
-                self.finish_reviewed_save(env, interaction, activated, scope, steering)?
+                self.finish_reviewed_save(env, interaction, activated, scope, steering)?;
             }
             ActivatedAction::Verdict(decision, _) => {
-                activated.finish.borrow_back(env)?.call(KeyVerdict {
+                activated.finish.borrow_back(&env)?.call(KeyVerdict {
                     allowed: Some(matches!(decision, KeyDecision::AllowOnce)),
                     decision,
                     steering,
-                })?
+                })?;
             }
             ActivatedAction::SaveSubcommands(scope) => activated.persistence.save(
                 env,
@@ -354,7 +354,7 @@ impl InputHost {
                 None,
             )?,
             ActivatedAction::EditRule(scope) => {
-                self.launch_editor(env, interaction, activated, scope)?
+                self.launch_editor(env, interaction, activated, scope)?;
             }
         }
         Ok(true)
@@ -362,7 +362,7 @@ impl InputHost {
 
     fn finish_reviewed_save(
         &self,
-        env: &Env,
+        env: Env,
         interaction: &PromptInteraction,
         activated: &ActivatedHost,
         scope: PolicyScope,
@@ -383,14 +383,14 @@ impl InputHost {
 
     fn complete_saved_review(
         &self,
-        env: &Env,
+        env: Env,
         interaction: &PromptInteraction,
         activated: &ActivatedHost,
         scope: PolicyScope,
         steering: Option<String>,
     ) -> Result<()> {
-        if interaction.has_saved_approval_in(scope) && self.active(*env, interaction)? {
-            activated.finish.borrow_back(env)?.call(KeyVerdict {
+        if interaction.has_saved_approval_in(scope) && self.active(env, interaction)? {
+            activated.finish.borrow_back(&env)?.call(KeyVerdict {
                 allowed: None,
                 decision: KeyDecision::AllowPattern,
                 steering,
@@ -401,7 +401,7 @@ impl InputHost {
 
     fn launch_editor(
         self: &Rc<Self>,
-        env: &Env,
+        env: Env,
         interaction: &PromptInteraction,
         activated: &ActivatedHost,
         scope: PolicyScope,
@@ -411,7 +411,7 @@ impl InputHost {
             return Ok(());
         };
         let fs = activated.persistence.node.file_system();
-        let file = match RuleEditorFile::create(env, fs, buffer) {
+        let file = match RuleEditorFile::create(env, fs, &buffer) {
             Ok(file) => Rc::new(file),
             Err(error) => {
                 interaction.end_rule_edit();
@@ -420,7 +420,7 @@ impl InputHost {
                     .report(env, error.reason, EditorNoticeLevel::Error);
             }
         };
-        let scheduled = self.active(*env, interaction).and_then(|active| {
+        let scheduled = self.active(env, interaction).and_then(|active| {
             if !active {
                 file.remove(env, fs);
                 interaction.end_rule_edit();
@@ -429,7 +429,7 @@ impl InputHost {
             let launched = activated
                 .editor
                 .launch
-                .borrow_back(env)?
+                .borrow_back(&env)?
                 .call(file.path.clone())?;
             self.handle_editor_return(launched, interaction, scope, Rc::clone(&file))
         });
@@ -459,14 +459,14 @@ impl InputHost {
         let report_target = interaction.clone();
         let mut saved = pending.then(move |reply| {
             if reply.value && saving.active(reply.env, &editing)? {
-                saving.save_edited_file(&reply.env, &editing, scope, &read_file)?;
+                saving.save_edited_file(reply.env, &editing, scope, &read_file)?;
             }
             Ok(())
         })?;
         saved
             .finally(move |env| {
                 if let Some(activated) = cleanup.activated() {
-                    file.remove(&env, activated.persistence.node.file_system());
+                    file.remove(env, activated.persistence.node.file_system());
                 }
                 finished.end_rule_edit();
                 Ok(())
@@ -483,10 +483,9 @@ impl InputHost {
                         .unwrap_or_else(|_| {
                             "Could not read the edited permission rule.".to_owned()
                         });
-                    let _ =
-                        activated
-                            .editor
-                            .report(&failure.env, message, EditorNoticeLevel::Error);
+                    let _ = activated
+                        .editor
+                        .report(failure.env, message, EditorNoticeLevel::Error);
                 }
                 Ok(())
             })?;
@@ -495,7 +494,7 @@ impl InputHost {
 
     fn save_edited_file(
         &self,
-        env: &Env,
+        env: Env,
         interaction: &PromptInteraction,
         scope: PolicyScope,
         file: &RuleEditorFile,
@@ -504,7 +503,7 @@ impl InputHost {
             return Ok(());
         };
         let rule = file.read(env, activated.persistence.node.file_system())?;
-        if !self.active(*env, interaction)? {
+        if !self.active(env, interaction)? {
             return Ok(());
         }
         match rule {
@@ -567,7 +566,7 @@ pub(crate) fn create<'env>(
                 .get_named_property::<bool>("focused")
                 .unwrap_or(false);
             if !host.active(*ctx.env, &interaction)?
-                || host.apply_activated(ctx.env, &interaction, action, focused)?
+                || host.apply_activated(*ctx.env, &interaction, action, focused)?
             {
                 return Ok(());
             }
