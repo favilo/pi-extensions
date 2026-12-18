@@ -11,6 +11,7 @@ use napi::bindgen_prelude::{
     ClassInstance, Either, FnArgs, Function, FunctionRef, JsObjectValue, Object,
 };
 use napi::{Env, Result};
+use napi_derive::napi;
 use pi_api::{Pi, ScopedPi, TextRenderer};
 
 type Color = FnArgs<(String, String)>;
@@ -72,22 +73,6 @@ impl SessionPreviews {
         self.0.closed.load(Ordering::Acquire)
     }
 
-    pub(crate) fn bind_prompt<'env>(
-        &self,
-        env: &'env Env,
-        call_id: ToolCallId,
-        prompt: PromptInteraction,
-    ) -> Result<Function<'env, (), Option<u32>>> {
-        let reviews = self.clone();
-        let tracked_id = OnceCell::new();
-        env.create_function_from_closure("trackBoundPermissionPreview", move |_| {
-            if reviews.is_closed() || !prompt.is_open() {
-                return Ok(None);
-            }
-            Ok(*tracked_id.get_or_init(|| reviews.track_call(call_id.clone(), &prompt)))
-        })
-    }
-
     pub(crate) fn track(&self, call_id: &str, prompt: &PromptInteraction) -> Option<u32> {
         self.track_call(ToolCallId::parse(call_id).ok()?, prompt)
     }
@@ -117,6 +102,60 @@ impl SessionPreviews {
         let (call_id, review) = entry.value();
         (preview.tool_call_id.as_ref() == Some(call_id)).then(|| review.clone())
     }
+}
+
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "snake_case",
+    object_from_js = false
+)]
+pub enum PreviewPlacement {
+    Pinned { review_id: u32 },
+    Inline {},
+    Transcript { review_id: u32 },
+    Prompt {},
+}
+
+pub(crate) fn bind_placement<'env>(
+    env: &'env Env,
+    target: Option<(SessionPreviews, ToolCallId)>,
+    prompt: PromptInteraction,
+    prefer_pinned: bool,
+) -> Result<Function<'env, Object<'static>, PreviewPlacement>> {
+    let tracked_id = OnceCell::new();
+    env.create_function_from_closure("placeBoundPermissionPreview", move |ctx| {
+        let host: Object = ctx.get(0)?;
+        let track = || -> Result<Option<u32>> {
+            let Some((reviews, call_id)) = &target else {
+                return Ok(None);
+            };
+            if !host.get_named_property::<bool>("canPublish")?
+                || reviews.is_closed()
+                || !prompt.is_open()
+            {
+                return Ok(None);
+            }
+            Ok(*tracked_id.get_or_init(|| reviews.track_call(call_id.clone(), &prompt)))
+        };
+        if !prompt.is_open() {
+            return Ok(PreviewPlacement::Prompt {});
+        }
+        if prefer_pinned && let Some(review_id) = track()? {
+            if let Some(show) = host.get::<Function<(), ()>>("showPlaceholder")? {
+                show.call(())?;
+            }
+            return Ok(PreviewPlacement::Pinned { review_id });
+        }
+        if let Some(show) = host.get::<Function<(), bool>>("showInline")?
+            && show.call(())?
+        {
+            return Ok(PreviewPlacement::Inline {});
+        }
+        if !prefer_pinned && let Some(review_id) = track()? {
+            return Ok(PreviewPlacement::Transcript { review_id });
+        }
+        Ok(PreviewPlacement::Prompt {})
+    })
 }
 
 struct PreviewTheme {

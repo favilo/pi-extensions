@@ -926,7 +926,6 @@ async function presentScrollablePermission(
     createPromptInteraction(subcommandsToSave.length);
   function trackPreview(): number | null {
     if (!toolCallId || typeof pi.appendEntry !== "function") return null;
-    if (activation) return activation.trackPreview?.() ?? null;
     if (ctx.trackNativePreview)
       return ctx.trackNativePreview(toolCallId, interaction);
     const sessionId = ctx.sessionId ?? ctx.sessionManager?.getSessionId();
@@ -935,25 +934,52 @@ async function presentScrollablePermission(
       : null;
   }
 
-  // Place Bash's live review after the streamed tool cards, in the scrollable
-  // transcript rather than inside the approval editor or a fixed widget.
-  const pinBash =
-    allowPattern?.toolName === "bash" && previewText !== undefined;
-  let reviewId = pinBash ? trackPreview() : null;
-  const pinned = pinBash && typeof reviewId === "number";
-  const restoreToolCard =
-    toolCallId &&
-    (pinned || (ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded))
-      ? putPermissionPreviewInToolCard(
-          toolCallId,
-          pinned
-            ? { kind: "pinned" }
-            : { kind: "card", text: previewText ?? body },
-        )
-      : undefined;
-  const usesPiExpansion = !pinned && restoreToolCard !== undefined;
+  let restoreToolCard: (() => void) | undefined;
+  const showInline = (): boolean => {
+    if (!toolCallId || !ctx.ui.getToolsExpanded || !ctx.ui.setToolsExpanded)
+      return false;
+    restoreToolCard = putPermissionPreviewInToolCard(toolCallId, {
+      kind: "card",
+      text: previewText ?? body,
+    });
+    return restoreToolCard !== undefined;
+  };
+  const showPlaceholder = (): void => {
+    if (toolCallId)
+      restoreToolCard = putPermissionPreviewInToolCard(toolCallId, {
+        kind: "pinned",
+      });
+  };
+  const legacyPlacement = (): ReturnType<
+    NativeReviewActivation["placePreview"]
+  > => {
+    const prefersPinned =
+      allowPattern?.toolName === "bash" && previewText !== undefined;
+    if (prefersPinned) {
+      const reviewId = trackPreview();
+      if (typeof reviewId === "number") {
+        showPlaceholder();
+        return { kind: "pinned", reviewId };
+      }
+    }
+    if (showInline()) return { kind: "inline" };
+    if (!prefersPinned) {
+      const reviewId = trackPreview();
+      if (typeof reviewId === "number") return { kind: "transcript", reviewId };
+    }
+    return { kind: "prompt" };
+  };
+  const placement = activation
+    ? activation.placePreview({
+        canPublish: Boolean(toolCallId && typeof pi.appendEntry === "function"),
+        showInline,
+        showPlaceholder,
+      })
+    : legacyPlacement();
+  const pinned = placement.kind === "pinned";
+  const usesPiExpansion = placement.kind === "inline";
   if (usesPiExpansion) ctx.ui.setToolsExpanded?.(true);
-  if (!pinBash && !restoreToolCard) reviewId = trackPreview();
+  const reviewId = "reviewId" in placement ? placement.reviewId : undefined;
   const publishedPreview = typeof reviewId === "number";
   const present = () =>
     interaction.presentCustom(

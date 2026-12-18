@@ -152,8 +152,11 @@ tasks:
       activated save and edit shortcuts using the bound rule capabilities
       (RED 5be287c2). The same capabilities now supply the visible shortcuts
       and the bound subcommand list (RED 1d56c08a); legacy prompts still take
-      their rendering metadata from TypeScript. The queued-edit smoke and
-      per-tool rendering audit are deferred
+      their rendering metadata from TypeScript. Registered reviews now select
+      pinned, inline, transcript, or prompt-only placement in Rust (RED
+      604dc395). Pi applies the card operation and restores the original card;
+      legacy selection is unchanged. The queued-edit smoke and per-tool
+      rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

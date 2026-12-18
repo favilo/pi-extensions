@@ -488,12 +488,7 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
           cardOperations.push("placeholder");
         },
       };
-      const review:
-        | (NativeReviewActivation & {
-            placePreview?(host: typeof placementHost): unknown;
-          })
-        | undefined = activeReview;
-      placements.push(review?.placePreview?.(placementHost));
+      placements.push(activeReview?.placePreview(placementHost));
       return Promise.resolve({ allowed: false, decision: "deny" });
     },
   });
@@ -521,6 +516,47 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   assert.ok(placement && typeof placement === "object");
   assert.ok("reviewId" in placement && typeof placement.reviewId === "number");
   assert.deepEqual(placement, { kind: "pinned", reviewId: placement.reviewId });
+});
+
+test("Rust tries the inline card before falling back to transcript or prompt", async (t) => {
+  const placements: unknown[] = [];
+  let inlineAttempts = 0;
+  const fixture = createExportFixture(t, {
+    preview: true,
+    presentPermissionReview(_review, _context, activation) {
+      assert.ok(activation);
+      placements.push(
+        activation.placePreview({
+          canPublish: placements.length < 2,
+          showInline: () => ++inlineAttempts === 1,
+          showPlaceholder: () =>
+            assert.fail("a read must not use the Bash placeholder"),
+        }),
+      );
+      return Promise.resolve({ decision: "deny" });
+    },
+  });
+  const path = join(fixture.root, "external.txt");
+  writeFileSync(path, "fixture");
+  for (let index = 0; index < 3; index++) {
+    await fixture.readPath(path, undefined, {
+      mode: "tui",
+      hasUI: true,
+      sessionId: "native-inline-preview",
+    });
+  }
+  assert.equal(inlineAttempts, 3);
+  const [inline, transcript, prompt] = placements;
+  assert.deepEqual(inline, { kind: "inline" });
+  assert.ok(transcript && typeof transcript === "object");
+  assert.ok(
+    "reviewId" in transcript && typeof transcript.reviewId === "number",
+  );
+  assert.deepEqual(transcript, {
+    kind: "transcript",
+    reviewId: transcript.reviewId,
+  });
+  assert.deepEqual(prompt, { kind: "prompt" });
 });
 
 test(
@@ -561,7 +597,10 @@ test(
       signal: abort.signal,
     });
     const activation = await shown;
-    assert.equal(typeof activation.trackPreview?.(), "number");
+    const place = () => activation.placePreview({ canPublish: true });
+    const visible = place();
+    assert.equal(visible.kind, "pinned");
+    assert.deepEqual(place(), visible);
     assert.equal(activation.interaction.isOpen(), true);
 
     abort.abort();
@@ -571,7 +610,7 @@ test(
     });
     assert.equal(activation.signal.aborted, true);
     assert.equal(activation.interaction.isOpen(), false);
-    assert.equal(activation.trackPreview?.(), null);
+    assert.deepEqual(place(), { kind: "prompt" });
     approveLate();
     assert.equal(fixture.toolResult("bash"), undefined);
   },

@@ -82,7 +82,13 @@ export type NativePermissionReview =
 export type NativeReviewActivation = {
   signal: AbortSignal;
   interaction: PromptInteraction;
-  trackPreview?(): number | null;
+  placePreview(host: {
+    canPublish: boolean;
+    showInline?(): boolean;
+    showPlaceholder?(): void;
+  }):
+    | { kind: "pinned" | "transcript"; reviewId: number }
+    | { kind: "inline" | "prompt" };
 };
 
 /** The activated presenter reports intent; Rust verifies saves and settles the review. */

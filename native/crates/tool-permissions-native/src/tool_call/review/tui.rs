@@ -5,7 +5,7 @@ use super::{
     ToolCallId, WarningOutcome,
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
-use crate::interactive::preview::SessionPreviews;
+use crate::interactive::preview::{SessionPreviews, bind_placement};
 use crate::prompt::{PromptInteraction, QueuedPrompt, RegisteredRule};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
@@ -186,16 +186,20 @@ impl TuiPresenter {
         signal: Object<'env>,
         interaction: PromptInteraction,
         preview_target: Option<ToolCallId>,
+        prefer_pinned: bool,
     ) -> Result<Object<'env>> {
         let mut activated = Object::new(env)?;
         activated.set_named_property("signal", signal)?;
         activated.set_named_property("interaction", interaction.clone().into_instance(env)?)?;
-        if let (Some(previews), Some(call_id)) = (&self.previews, preview_target) {
-            activated.set_named_property(
-                "trackPreview",
-                previews.bind_prompt(env, call_id, interaction)?,
-            )?;
-        }
+        activated.set_named_property(
+            "placePreview",
+            bind_placement(
+                env,
+                self.previews.clone().zip(preview_target),
+                interaction,
+                prefer_pinned,
+            )?,
+        )?;
         Ok(activated)
     }
 
@@ -237,6 +241,7 @@ impl TuiPresenter {
                             signal,
                             interaction.clone(),
                             steering_target.clone(),
+                            matches!(&review, ReviewRequest::Bash { .. }),
                         )?;
                         bind_arguments(
                             &present,
