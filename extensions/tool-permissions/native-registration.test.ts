@@ -311,6 +311,7 @@ function createExportFixture(
   options: {
     trustProject?: boolean;
     yolo?: boolean;
+    compatibility?: boolean;
     registeredTools?: string[];
     fileSystem?: Partial<typeof nodeHost.fileSystem>;
     diffPreview?: {
@@ -355,10 +356,12 @@ function createExportFixture(
         : undefined,
     },
     {
-      authorizeToolCall() {
-        delegated = true;
-        return { block: true, reason: "delegated to TypeScript" };
-      },
+      ...(options.compatibility !== false && {
+        authorizeToolCall() {
+          delegated = true;
+          return { block: true, reason: "delegated to TypeScript" };
+        },
+      }),
       presentPermissionReview: options.presentPermissionReview,
       textRenderer: options.preview
         ? { renderText: (text: string) => [text] }
@@ -469,6 +472,24 @@ function createExportFixture(
         .map((line) => JSON.parse(line)),
   };
 }
+
+test("native calls work without compatibility, but calls that need it block", async (t) => {
+  const fixture = createExportFixture(t, { compatibility: false });
+  const file = join(fixture.root, "project", "nested", "notes.txt");
+  writeFileSync(file, "fixture");
+  assert.deepEqual(await fixture.readPath("notes.txt"), {
+    result: undefined,
+    delegated: false,
+    path: realpathSync(file),
+  });
+
+  // This TOML metadata is supported by the legacy parser, not Rust's parser.
+  writeFileSync(join(fixture.root, "permissions.toml"), "metadata = 1e9999\n");
+  assert.deepEqual((await fixture.readPath("notes.txt")).result, {
+    block: true,
+    reason: "Permission compatibility is unavailable.",
+  });
+});
 
 test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
   let activation: unknown;
