@@ -472,22 +472,28 @@ function createExportFixture(
 
 test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
   let activation: unknown;
-  const previewIds: unknown[] = [];
+  const placements: unknown[] = [];
+  const cardOperations: string[] = [];
   const fixture = createExportFixture(t, {
     preview: true,
     presentPermissionReview(_review, _context, activeReview) {
       activation = activeReview;
-      if (
-        activeReview &&
-        typeof activeReview === "object" &&
-        "trackPreview" in activeReview &&
-        typeof activeReview.trackPreview === "function"
-      ) {
-        previewIds.push(
-          activeReview.trackPreview(),
-          activeReview.trackPreview(),
-        );
-      }
+      const placementHost = {
+        canPublish: true,
+        showInline: () => {
+          cardOperations.push("inline");
+          return true;
+        },
+        showPlaceholder: () => {
+          cardOperations.push("placeholder");
+        },
+      };
+      const review:
+        | (NativeReviewActivation & {
+            placePreview?(host: typeof placementHost): unknown;
+          })
+        | undefined = activeReview;
+      placements.push(review?.placePreview?.(placementHost));
       return Promise.resolve({ allowed: false, decision: "deny" });
     },
   });
@@ -510,9 +516,11 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   );
   assert.equal(activation.interaction.isOpen(), false);
   assert.equal(result.delegated, false);
-  assert.equal(previewIds.length, 2);
-  assert.equal(typeof previewIds[0], "number");
-  assert.equal(previewIds[1], previewIds[0]);
+  assert.deepEqual(cardOperations, ["placeholder"]);
+  const [placement] = placements;
+  assert.ok(placement && typeof placement === "object");
+  assert.ok("reviewId" in placement && typeof placement.reviewId === "number");
+  assert.deepEqual(placement, { kind: "pinned", reviewId: placement.reviewId });
 });
 
 test(
