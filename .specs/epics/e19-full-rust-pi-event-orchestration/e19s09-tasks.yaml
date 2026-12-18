@@ -169,8 +169,12 @@ tasks:
       Strict Clippy, CI checks, the full suite (47 Rust and 513 TypeScript passed,
       1 skipped), six bundled compatibility regressions, and the installed Pi
       lifecycle, preview, and queued Bash smokes passed. The smokes use Ctrl+Y
-      for both chat submission and permission approval. The queued-edit smoke
-      and per-tool rendering audit are deferred
+      for both chat submission and permission approval. A reached mixed-field
+      rule no longer delegates if a catch-all deny guarantees the decision
+      (export RED c06d5f00). Genuinely order-dependent policies still delegate.
+      Strict Clippy, CI checks, the full suite (47 Rust and 514 TypeScript passed,
+      1 skipped), eight bundled compatibility regressions, and all three Pi
+      smokes passed. The queued-edit smoke and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

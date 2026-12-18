@@ -428,6 +428,11 @@ fn decision_with_arguments<'env>(
     };
     match decide_rules(permission, |rule| compatibility_precheck(rule, input)) {
         Ok(decision) => return Ok(decision),
+        // With a catch-all deny, either the legacy Rust evaluation denies or
+        // it falls back to ECMAScript, which also reaches a deny. Run that
+        // evaluation here so host errors still take the compatibility route.
+        Err(CompatibilityPrecheck::AmbiguousOrder)
+            if permission.deny.iter().any(HashMap::is_empty) => {}
         Err(CompatibilityPrecheck::AmbiguousOrder) => {
             return Err(ScopedPolicyError::AmbiguousRegexOrder);
         }
