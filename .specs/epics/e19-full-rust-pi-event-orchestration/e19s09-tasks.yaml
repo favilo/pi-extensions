@@ -161,7 +161,9 @@ tasks:
       construction and calls Pi's theme directly through pi_api::ThemeText
       (RED 82bbfa3c). Native registration no longer requires the compatibility
       authorizer; unsupported calls block when it is absent (RED be438341).
-      Production still supplies it for known parity cases. The queued-edit smoke and per-tool
+      Production still supplies it for known parity cases. Rust now opens and
+      toggles activated inline tool cards through Pi's typed expansion API
+      (REDs dd7229a5 and 69c25a17). The queued-edit smoke and per-tool
       rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed

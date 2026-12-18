@@ -1235,7 +1235,12 @@ async function presentScrollablePermission(
               typeof keybindings?.matches === "function"
                 ? Boolean(keybindings.matches(data, "app.tools.expand"))
                 : matchesKey(data, "ctrl+o");
-            if (expandKey && usesPiExpansion && ctx.ui.getToolsExpanded) {
+            if (
+              !activation &&
+              expandKey &&
+              usesPiExpansion &&
+              ctx.ui.getToolsExpanded
+            ) {
               ctx.ui.setToolsExpanded?.(!ctx.ui.getToolsExpanded());
             }
             const shiftedSave = matchesKey(data, "ctrl+shift+a");
@@ -1244,7 +1249,9 @@ async function presentScrollablePermission(
               activation || (allowPattern && !allowPattern.editOnly);
             const canDecodeEdit = activation || allowPattern;
             return {
-              expand: expandKey && publishedPreview,
+              expand:
+                expandKey &&
+                (publishedPreview || Boolean(activation && usesPiExpansion)),
               tab: matchesKey(data, "tab"),
               escape: matchesKey(data, "escape"),
               approve: matchesKey(data, "ctrl+y"),
@@ -1265,6 +1272,7 @@ async function presentScrollablePermission(
           ...(activation
             ? {
                 activated: {
+                  inlineExpansion: usesPiExpansion ? ctx.ui : undefined,
                   redraw,
                   forwardToEditor,
                   steeringText(focused) {

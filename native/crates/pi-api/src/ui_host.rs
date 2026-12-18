@@ -52,24 +52,38 @@ impl ThemeText {
 }
 
 /// The Pi TUI capability for expanding inline tool cards.
-pub struct ToolExpansion(FunctionRef<bool, ()>);
+pub struct ToolExpansion {
+    get: FunctionRef<(), bool>,
+    set: FunctionRef<bool, ()>,
+}
 
 impl ToolExpansion {
     /// # Errors
     /// Pi exposes an invalid expansion capability or the setter cannot be bound.
     pub fn from_ui(ui: &Object) -> Result<Option<Self>> {
-        if ui.get::<Function<(), bool>>("getToolsExpanded")?.is_none() {
+        let (Some(get), Some(set)) = (
+            ui.get::<Function<(), bool>>("getToolsExpanded")?,
+            ui.get::<Function<bool, ()>>("setToolsExpanded")?,
+        ) else {
             return Ok(None);
-        }
-        ui.get::<Function<bool, ()>>("setToolsExpanded")?
-            .map(|setter| Ok(Self(setter.bind(*ui)?.create_ref()?)))
-            .transpose()
+        };
+        Ok(Some(Self {
+            get: get.bind(*ui)?.create_ref()?,
+            set: set.bind(*ui)?.create_ref()?,
+        }))
     }
 
     /// # Errors
     /// Pi cannot expand the tool cards.
     pub fn expand(&self, env: &Env) -> Result<()> {
-        self.0.borrow_back(env)?.call(true)
+        self.set.borrow_back(env)?.call(true)
+    }
+
+    /// # Errors
+    /// Pi cannot read or change the tool expansion state.
+    pub fn toggle(&self, env: &Env) -> Result<()> {
+        let expanded = self.get.borrow_back(env)?.call(())?;
+        self.set.borrow_back(env)?.call(!expanded)
     }
 }
 

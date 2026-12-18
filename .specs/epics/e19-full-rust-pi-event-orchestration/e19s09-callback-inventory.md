@@ -12,9 +12,9 @@ boundary.
   The activated route no longer constructs a legacy rule draft or re-parses Bash.
 - **Pi/TUI primitives.** Rust calls Pi's theme through `pi_api::ThemeText` and
   draws transcript text through `pi_api::TextRenderer`. For activated inline
-  previews Rust checks and invokes Pi's expansion API through `ToolExpansion`.
-  TypeScript exposes ANSI-aware wrapping, key decoding, editor/widget operations, tool-card
-  mutations, and notifications. The launch adapter suspends and restores Pi's
+  previews Rust opens and toggles Pi tool cards through `ToolExpansion`.
+  TypeScript exposes ANSI-aware wrapping, key decoding, editor/widget
+  operations, tool-card mutations, and notifications. The launch adapter suspends and restores Pi's
   TUI and returns the configured editor's exit status, not edited JSON.
 - **Compatibility authorization.** `authorizeToolCall` still handles policy
   parser differences, reached rules whose ordering matters, deferred filesystem

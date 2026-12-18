@@ -3,7 +3,7 @@ use napi::bindgen_prelude::{
 };
 use napi::{Env, JsValue, Result};
 use napi_derive::napi;
-use pi_api::{NodeHost, ProjectConfig};
+use pi_api::{NodeHost, ProjectConfig, ToolExpansion};
 use std::rc::Rc;
 
 use super::interaction::{
@@ -233,6 +233,7 @@ impl RuleEditorHost {
 }
 
 struct ActivatedHost {
+    inline_expansion: Option<ToolExpansion>,
     redraw: FunctionRef<(), ()>,
     forward_to_editor: FunctionRef<FnArgs<(String, bool)>, ()>,
     steering_text: FunctionRef<bool, String>,
@@ -243,7 +244,13 @@ struct ActivatedHost {
 
 impl ActivatedHost {
     fn from_host(host: Object) -> Result<Self> {
+        let inline_ui = host.get::<Object>("inlineExpansion")?;
         Ok(Self {
+            inline_expansion: inline_ui
+                .as_ref()
+                .map(ToolExpansion::from_ui)
+                .transpose()?
+                .flatten(),
             redraw: host
                 .get_named_property::<Function<(), ()>>("redraw")?
                 .create_ref()?,
@@ -540,12 +547,21 @@ pub(crate) fn create<'env>(
         }
         let data: String = ctx.get(0)?;
         let keys = PromptKeys::decode(&host.decode.borrow_back(ctx.env)?.call(data.clone())?)?;
-        let keys = match interaction.registered_rule() {
+        let mut keys = match interaction.registered_rule() {
             Some(rule) if host.activated().is_some() => keys.for_registered_rule(rule),
             _ => keys,
         };
         if !host.active(*ctx.env, &interaction)? {
             return Ok(());
+        }
+        if keys.pressed(Key::Expand)
+            && let Some(expansion) = host.activated().and_then(|ui| ui.inline_expansion.as_ref())
+        {
+            expansion.toggle(ctx.env)?;
+            keys.0 &= !(1 << Key::Expand as u16);
+            if !host.active(*ctx.env, &interaction)? {
+                return Ok(());
+            }
         }
         let submits_steering = keys.pressed(Key::Approve)
             || keys.pressed(Key::Deny)

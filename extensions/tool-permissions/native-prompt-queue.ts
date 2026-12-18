@@ -125,6 +125,10 @@ type PromptInputHost = {
 
 /** Pi UI capabilities for Rust-owned registered reviews. */
 type ActivatedPromptHost = {
+  inlineExpansion?: Pick<
+    PermissionContext["ui"],
+    "getToolsExpanded" | "setToolsExpanded"
+  >;
   redraw(): void;
   forwardToEditor(data: string, focused: boolean): void;
   steeringText(focused: boolean): string;
