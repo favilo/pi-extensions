@@ -11,7 +11,7 @@ use crate::{
     policy::{ArgumentPolicy, decision_for_arguments},
 };
 use napi::{
-    Env, JsValue, Result,
+    Env, JsValue, Result, ValueType,
     bindgen_prelude::{FnArgs, Function, JsObjectValue, Object, Unknown},
 };
 use pi_api::{NodeHost, ProjectConfig, ToolCatalog};
@@ -32,9 +32,19 @@ pub(crate) fn authorize(
     };
     let cwd: String = context.get_named_property("cwd")?;
     if registered {
-        let Ok(input) = event.get_named_property::<Object>("input") else {
+        let Ok(input) = event.get_named_property::<Unknown>("input") else {
             return Ok(ToolDecision::Delegate);
         };
+        if !matches!(
+            input.get_type()?,
+            ValueType::Object
+                | ValueType::Null
+                | ValueType::Boolean
+                | ValueType::Number
+                | ValueType::String
+        ) {
+            return Ok(ToolDecision::Delegate);
+        }
         let Ok(Some(snapshot)) = argument_snapshot(env, &input) else {
             return Ok(ToolDecision::Delegate);
         };
@@ -52,7 +62,7 @@ pub(crate) fn authorize(
                 env,
                 source,
                 &snapshot,
-                input,
+                &input,
                 ArgumentPolicy::RegisteredTool(&name),
             )
         }) {

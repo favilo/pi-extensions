@@ -163,8 +163,14 @@ tasks:
       authorizer; unsupported calls block when it is absent (RED be438341).
       Production still supplies it for known parity cases. Rust now opens and
       toggles activated inline tool cards through Pi's typed expansion API
-      (REDs dd7229a5 and 69c25a17). The queued-edit smoke and per-tool
-      rendering audit are deferred
+      (REDs dd7229a5 and 69c25a17). Rust now settles registered custom-tool
+      calls with JSON scalar or null input without the TypeScript authorizer:
+      field rules do not match and empty deny rules still match (RED 53e55193).
+      Strict Clippy, CI checks, the full suite (47 Rust and 513 TypeScript passed,
+      1 skipped), six bundled compatibility regressions, and the installed Pi
+      lifecycle, preview, and queued Bash smokes passed. The smokes use Ctrl+Y
+      for both chat submission and permission approval. The queued-edit smoke
+      and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

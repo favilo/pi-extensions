@@ -6,7 +6,10 @@ use crate::contract::{
     PolicyPermission, PolicyRequest, PolicyResponse,
 };
 use compatibility::LegacyInput;
-use napi::{Env, bindgen_prelude::Object};
+use napi::{
+    Env, JsValue,
+    bindgen_prelude::{Object, Unknown},
+};
 use pi_api::JsRegExp;
 use regex::Regex;
 use std::{borrow::Cow, collections::HashMap};
@@ -384,14 +387,14 @@ impl<'a> ArgumentPolicy<'a> {
     }
 }
 
-pub(crate) fn decision_for_arguments(
+pub(crate) fn decision_for_arguments<'env>(
     env: Env,
     source: &str,
     input: &serde_json::Value,
-    arguments: Object,
+    arguments: &impl JsValue<'env>,
     policy: ArgumentPolicy<'_>,
 ) -> Result<PermissionDecision, ScopedPolicyError> {
-    decision_with_arguments(env, source, input, policy, || Ok(arguments))
+    decision_with_arguments(env, source, input, policy, || Ok(arguments.to_unknown()))
 }
 
 fn decision_with_arguments<'env>(
@@ -399,7 +402,7 @@ fn decision_with_arguments<'env>(
     source: &str,
     input: &serde_json::Value,
     policy: ArgumentPolicy<'_>,
-    arguments: impl FnOnce() -> napi::Result<Object<'env>>,
+    arguments: impl FnOnce() -> napi::Result<Unknown<'env>>,
 ) -> Result<PermissionDecision, ScopedPolicyError> {
     let key = policy.key();
     let mut permissions = match decode(source) {
@@ -452,7 +455,7 @@ pub(crate) fn decision_for_scoped_write(
         || {
             let mut arguments = Object::new(&env)?;
             arguments.set("path", path)?;
-            Ok(arguments)
+            Ok(arguments.to_unknown())
         },
     )
 }

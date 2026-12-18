@@ -112,7 +112,7 @@ pub(crate) fn authorize(
         project,
     };
     let configured = match scope.decide(&target.cwd, |source| {
-        decision_for_arguments(env, source, &normalized, arguments, ArgumentPolicy::Write)
+        decision_for_arguments(env, source, &normalized, &arguments, ArgumentPolicy::Write)
     }) {
         Ok(configured) => configured,
         Err(PolicyError::Diagnostic(diagnostic)) => {

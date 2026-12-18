@@ -12,7 +12,10 @@ use napi::bindgen_prelude::{Function, JsObjectValue, JsValue, Object, Unknown};
 use review::{RpcReview, TuiReview};
 use std::{borrow::Cow, collections::HashMap};
 
-fn argument_snapshot(env: Env, arguments: &Object) -> napi::Result<Option<serde_json::Value>> {
+fn argument_snapshot<'env>(
+    env: Env,
+    arguments: &impl JsValue<'env>,
+) -> napi::Result<Option<serde_json::Value>> {
     let json: Object = env.get_global()?.get_named_property("JSON")?;
     let stringify: Function<Unknown, Option<String>> = json.get_named_property("stringify")?;
     Ok(stringify

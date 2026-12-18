@@ -46,7 +46,7 @@ pub(crate) fn authorize(
         return Ok(ToolDecision::Delegate);
     };
     let diagnostic = match scope.decide(&scoped_cwd, |source| {
-        decision_for_arguments(env, source, &snapshot, input, ArgumentPolicy::Bash)
+        decision_for_arguments(env, source, &snapshot, &input, ArgumentPolicy::Bash)
     }) {
         Ok(_) => None,
         Err(PolicyError::Diagnostic(diagnostic)) => Some(diagnostic),
@@ -232,7 +232,7 @@ impl CommandRules<'_> {
                 *scope.env,
                 source,
                 &snapshot,
-                arguments,
+                &arguments,
                 ArgumentPolicy::Bash,
             )
         }) {

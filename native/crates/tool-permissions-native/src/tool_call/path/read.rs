@@ -53,7 +53,7 @@ pub(crate) fn authorize(
     };
     let headless = matches!(context.get::<bool>("hasUI"), Ok(Some(false)));
     let configured = match policy.decide(&target.cwd, |source| {
-        decision_for_arguments(env, source, &normalized, arguments, ArgumentPolicy::Read)
+        decision_for_arguments(env, source, &normalized, &arguments, ArgumentPolicy::Read)
     }) {
         Ok(configured) => configured,
         Err(PolicyError::Diagnostic(diagnostic)) => {

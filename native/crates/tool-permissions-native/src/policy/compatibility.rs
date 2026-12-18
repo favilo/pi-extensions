@@ -6,12 +6,12 @@ use pi_api::JsRegExp;
 use std::collections::HashMap;
 
 pub(super) struct LegacyInput<'env> {
-    arguments: Object<'env>,
+    arguments: Unknown<'env>,
     stringify: Function<'env, Unknown<'env>, Option<String>>,
 }
 
 impl<'env> LegacyInput<'env> {
-    pub(super) fn new(env: &'env Env, arguments: Object<'env>) -> Result<Self> {
+    pub(super) fn new(env: &'env Env, arguments: Unknown<'env>) -> Result<Self> {
         let json: Object = env.get_global()?.get_named_property("JSON")?;
         Ok(Self {
             arguments,
@@ -37,7 +37,7 @@ impl<'env> LegacyInput<'env> {
     }
 
     fn field_value(&self, field: &str) -> Result<Option<Unknown<'env>>> {
-        let mut value = self.arguments.to_unknown();
+        let mut value = self.arguments;
         for component in field.split('.') {
             if value.get_type()? != ValueType::Object || value.is_array()? {
                 return Ok(None);
