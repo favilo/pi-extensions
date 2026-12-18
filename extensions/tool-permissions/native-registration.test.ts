@@ -545,18 +545,29 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
 test("Rust tries the inline card before falling back to transcript or prompt", async (t) => {
   const placements: unknown[] = [];
   let inlineAttempts = 0;
+  const expansionChanges: boolean[] = [];
+  const ui = {
+    expanded: false,
+    getToolsExpanded() {
+      return this.expanded;
+    },
+    setToolsExpanded(expanded: boolean) {
+      this.expanded = expanded;
+      expansionChanges.push(expanded);
+    },
+  };
   const fixture = createExportFixture(t, {
     preview: true,
     presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
-      placements.push(
-        activation.placePreview({
-          canPublish: placements.length < 2,
-          showInline: () => (++inlineAttempts === 1 ? () => {} : undefined),
-          showPlaceholder: () =>
-            assert.fail("a read must not use the Bash placeholder"),
-        }),
-      );
+      const host = {
+        ui,
+        canPublish: placements.length < 2,
+        showInline: () => (++inlineAttempts === 1 ? () => {} : undefined),
+        showPlaceholder: () =>
+          assert.fail("a read must not use the Bash placeholder"),
+      };
+      placements.push(activation.placePreview(host));
       return Promise.resolve({ decision: "deny" });
     },
   });
@@ -570,6 +581,8 @@ test("Rust tries the inline card before falling back to transcript or prompt", a
     });
   }
   assert.equal(inlineAttempts, 3);
+  assert.deepEqual(expansionChanges, [true]);
+  assert.equal(ui.expanded, true);
   const [inline, transcript, prompt] = placements;
   assert.deepEqual(inline, { kind: "inline" });
   assert.ok(transcript && typeof transcript === "object");
