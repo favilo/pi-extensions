@@ -3117,6 +3117,24 @@ test("bundled Rust registration calls pi.on and registerCommand for delegated ca
     "",
     "theme:dim:1 lines — Ctrl+O to expand",
   ]);
+  nativeReview.togglePreview();
+  const pinned = renderer(
+    {
+      data: {
+        ...entry,
+        pinned: true,
+        callReference: 'Tool call: "preview-review"',
+      },
+    },
+    {},
+    rendererTheme,
+  ) as { render(width: number): string[] };
+  assert.deepEqual(pinned.render(80), [
+    "theme:accent:theme:bold:◆ Active review — Awaiting permission",
+    'theme:dim:Tool call: "preview-review"',
+    "",
+    "Body",
+  ]);
   const wrongCall = renderer(
     { data: { ...entry, toolCallId: "wrong-call" } },
     {},
