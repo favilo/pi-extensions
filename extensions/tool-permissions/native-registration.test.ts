@@ -597,7 +597,14 @@ test(
       signal: abort.signal,
     });
     const activation = await shown;
-    const place = () => activation.placePreview({ canPublish: true });
+    let restores = 0;
+    const place = () =>
+      activation.placePreview({
+        canPublish: true,
+        showPlaceholder: () => () => {
+          restores += 1;
+        },
+      });
     const visible = place();
     assert.equal(visible.kind, "pinned");
     assert.deepEqual(place(), visible);
@@ -610,6 +617,11 @@ test(
     });
     assert.equal(activation.signal.aborted, true);
     assert.equal(activation.interaction.isOpen(), false);
+    assert.equal(
+      restores,
+      1,
+      "Rust restores the card without waiting for the presenter",
+    );
     assert.deepEqual(place(), { kind: "prompt" });
     approveLate();
     assert.equal(fixture.toolResult("bash"), undefined);
