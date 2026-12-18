@@ -11,6 +11,7 @@ use super::interaction::{
     SteeringNavigation,
 };
 use super::rule_editor::{EditedRule, RuleEditorFile, trim_editor_text};
+use super::rule_target::RegisteredRule;
 use crate::rule_save::destination::PolicyScope;
 
 #[derive(Clone, Copy)]
@@ -50,6 +51,26 @@ impl PromptKeys {
             }
         }
         Ok(Self(keys))
+    }
+
+    fn for_registered_rule(mut self, rule: &RegisteredRule) -> Self {
+        use RegisteredRule::{Bash, CustomEditOnly, Disabled, Path};
+        let disabled: &[Key] = match rule {
+            Bash { .. } => &[],
+            Path { .. } => &[Key::Subcommands],
+            CustomEditOnly { .. } => &[Key::SaveUser, Key::SaveProject, Key::Subcommands],
+            Disabled => &[
+                Key::SaveUser,
+                Key::SaveProject,
+                Key::Subcommands,
+                Key::EditUserRule,
+                Key::EditProjectRule,
+            ],
+        };
+        for &key in disabled {
+            self.0 &= !(1 << key as u16);
+        }
+        self
     }
 
     fn pressed(self, key: Key) -> bool {
@@ -523,6 +544,10 @@ pub(crate) fn create<'env>(
         }
         let data: String = ctx.get(0)?;
         let keys = PromptKeys::decode(&host.decode.borrow_back(ctx.env)?.call(data.clone())?)?;
+        let keys = match interaction.registered_rule() {
+            Some(rule) if host.activated().is_some() => keys.for_registered_rule(rule),
+            _ => keys,
+        };
         if !host.active(*ctx.env, &interaction)? {
             return Ok(());
         }

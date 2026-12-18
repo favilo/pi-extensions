@@ -1206,24 +1206,22 @@ async function presentScrollablePermission(
             }
             const shiftedSave = matchesKey(data, "ctrl+shift+a");
             const shiftedEdit = matchesKey(data, "ctrl+shift+e");
+            const canDecodeSave =
+              activation || (allowPattern && !allowPattern.editOnly);
+            const canDecodeEdit = activation || allowPattern;
             return {
               expand: expandKey && publishedPreview,
               tab: matchesKey(data, "tab"),
               escape: matchesKey(data, "escape"),
               approve: matchesKey(data, "ctrl+y"),
               deny: matchesKey(data, "ctrl+d"),
-              saveUser: Boolean(
-                allowPattern && !allowPattern.editOnly && shiftedSave,
-              ),
+              saveUser: Boolean(canDecodeSave && shiftedSave),
               saveProject: Boolean(
-                allowPattern &&
-                !allowPattern.editOnly &&
-                !shiftedSave &&
-                matchesKey(data, "ctrl+a"),
+                canDecodeSave && !shiftedSave && matchesKey(data, "ctrl+a"),
               ),
-              editUserRule: Boolean(allowPattern && shiftedEdit),
+              editUserRule: Boolean(canDecodeEdit && shiftedEdit),
               editProjectRule: Boolean(
-                allowPattern && !shiftedEdit && matchesKey(data, "ctrl+e"),
+                canDecodeEdit && !shiftedEdit && matchesKey(data, "ctrl+e"),
               ),
               subcommands: data === "s" || matchesKey(data, "ctrl+s"),
             };

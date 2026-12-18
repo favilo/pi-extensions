@@ -141,6 +141,13 @@ impl PromptInteraction {
         PreviewReview(Arc::downgrade(&self.state))
     }
 
+    pub(super) fn registered_rule(&self) -> Option<&RegisteredRule> {
+        self.state
+            .registered_rule
+            .as_ref()
+            .map(|prepared| &prepared.rule)
+    }
+
     pub(super) fn rule_editor_buffer(&self, scope: PolicyScope) -> Option<RuleEditorBuffer> {
         self.state
             .registered_rule
