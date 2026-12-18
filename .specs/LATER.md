@@ -41,3 +41,20 @@ Add a regression test for this example and check separately whether saving and
 matching the rule retain the argument boundaries. The display alone does not
 show whether rule matching or execution is affected.
 
+## Verify and align permission review rendering across tools
+
+Defer to a follow-up story after e19s09. Add an installed-Pi smoke with two
+streamed `edit` calls. Verify their order, that only one approval is active,
+that each prompt references the correct diff, and that denying one and
+approving the other changes only the approved file.
+
+Capture offline screenshots or terminal transcripts in a design note for
+Bash, read-family, write, edit, custom-tool, and export reviews, plus policy
+warnings. Show the original tool card, active preview, and approval controls
+before and after settlement. Document which differences are intentional before
+making a consistency pass. Record durable design decisions in an ADR if needed.
+
+Current distinction to verify: Bash can pin a separate **Active review** card;
+`edit` normally shows the diff in the original tool card with the companion
+renderer. The shared queue does not imply identical rendering.
+

@@ -148,7 +148,11 @@ tasks:
       boundaries. CI checks, the full suite (47 Rust and 510 TypeScript passed,
       1 skipped), and both installed-Pi smokes passed. Activated input no
       longer receives the generic TypeScript action dispatcher; redraw and
-      editor input use dedicated Pi callbacks (RED 1e6d0968).
+      editor input use dedicated Pi callbacks (RED 1e6d0968). Rust now gates
+      activated save and edit shortcuts using the bound rule capabilities
+      (RED 5be287c2). CI checks, the full suite, and both installed-Pi smokes
+      passed. The queued-edit smoke and per-tool rendering audit are deferred
+      in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
       parity verification.
