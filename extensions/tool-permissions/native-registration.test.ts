@@ -1099,6 +1099,38 @@ test("Rust reviews custom tools and drafts rules only for registered names", asy
   assert.equal(fixture.readAuditRecords().at(-1)?.decision, "deny");
 });
 
+test("Rust settles scalar custom-tool arguments without the compatibility authorizer", async (t) => {
+  const tool = "mcp__fixture__scalar";
+  const fixture = createExportFixture(t, {
+    compatibility: false,
+    registeredTools: [tool],
+  });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    `[permissions.${tool}]\nallow = [{ query = '^fixture$' }]\n`,
+  );
+  for (const input of ["fixture", 42, true, null]) {
+    assert.deepEqual(await fixture.callTool(tool, input), {
+      result: {
+        block: true,
+        reason: `Blocked ${tool}: tool use requires explicit interactive permission or an allow rule.`,
+      },
+      delegated: false,
+    });
+  }
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    `[permissions.${tool}]\ndeny = [{}]\n`,
+  );
+  assert.deepEqual(await fixture.callTool(tool, null), {
+    result: {
+      block: true,
+      reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+    },
+    delegated: false,
+  });
+});
+
 test("Rust applies custom-tool policy only to tools registered with Pi", async (t) => {
   const registeredTools = ["mcp__fixture__lookup"];
   const fixture = createExportFixture(t, { registeredTools, yolo: true });
