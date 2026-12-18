@@ -5,7 +5,10 @@ use std::sync::{
     Arc, LazyLock, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
-use std::{cell::OnceCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 use napi::bindgen_prelude::{
     ClassInstance, Either, FnArgs, Function, FunctionRef, JsObjectValue, Object,
@@ -109,6 +112,7 @@ impl SessionPreviews {
     discriminant_case = "snake_case",
     object_from_js = false
 )]
+#[derive(Clone, Copy)]
 pub enum PreviewPlacement {
     Pinned { review_id: u32 },
     Inline {},
@@ -116,13 +120,34 @@ pub enum PreviewPlacement {
     Prompt {},
 }
 
-pub(crate) fn bind_placement<'env>(
-    env: &'env Env,
+#[derive(Clone, Default)]
+pub(crate) struct PreviewCleanup(Rc<RefCell<Option<FunctionRef<(), ()>>>>);
+
+impl PreviewCleanup {
+    fn remember(&self, restore: Function<(), ()>) -> Result<()> {
+        self.0.replace(Some(restore.create_ref()?));
+        Ok(())
+    }
+
+    pub(crate) fn restore(&self, env: Env) -> Result<()> {
+        let restore = self.0.take();
+        if let Some(restore) = restore {
+            restore.borrow_back(&env)?.call(())?;
+        }
+        Ok(())
+    }
+}
+
+type ShowCard<'env> = Function<'env, (), Option<Function<'env, (), ()>>>;
+
+pub(crate) fn bind_placement(
+    env: &Env,
     target: Option<(SessionPreviews, ToolCallId)>,
     prompt: PromptInteraction,
     prefer_pinned: bool,
-) -> Result<Function<'env, Object<'static>, PreviewPlacement>> {
-    let tracked_id = OnceCell::new();
+    cleanup: PreviewCleanup,
+) -> Result<Function<'_, Object<'static>, PreviewPlacement>> {
+    let placement = OnceCell::new();
     env.create_function_from_closure("placeBoundPermissionPreview", move |ctx| {
         let host: Object = ctx.get(0)?;
         let track = || -> Result<Option<u32>> {
@@ -135,26 +160,35 @@ pub(crate) fn bind_placement<'env>(
             {
                 return Ok(None);
             }
-            Ok(*tracked_id.get_or_init(|| reviews.track_call(call_id.clone(), &prompt)))
+            Ok(reviews.track_call(call_id.clone(), &prompt))
         };
         if !prompt.is_open() {
             return Ok(PreviewPlacement::Prompt {});
         }
-        if prefer_pinned && let Some(review_id) = track()? {
-            if let Some(show) = host.get::<Function<(), ()>>("showPlaceholder")? {
-                show.call(())?;
+        if let Some(&current) = placement.get() {
+            return Ok(current);
+        }
+        let show = |operation| -> Result<bool> {
+            if let Some(show) = host.get::<ShowCard>(operation)?
+                && let Some(restore) = show.call(())?
+            {
+                cleanup.remember(restore)?;
+                return Ok(true);
             }
-            return Ok(PreviewPlacement::Pinned { review_id });
-        }
-        if let Some(show) = host.get::<Function<(), bool>>("showInline")?
-            && show.call(())?
-        {
-            return Ok(PreviewPlacement::Inline {});
-        }
-        if !prefer_pinned && let Some(review_id) = track()? {
-            return Ok(PreviewPlacement::Transcript { review_id });
-        }
-        Ok(PreviewPlacement::Prompt {})
+            Ok(false)
+        };
+        let current = if prefer_pinned && let Some(review_id) = track()? {
+            show("showPlaceholder")?;
+            PreviewPlacement::Pinned { review_id }
+        } else if show("showInline")? {
+            PreviewPlacement::Inline {}
+        } else if !prefer_pinned && let Some(review_id) = track()? {
+            PreviewPlacement::Transcript { review_id }
+        } else {
+            PreviewPlacement::Prompt {}
+        };
+        let _ = placement.set(current);
+        Ok(current)
     })
 }
 

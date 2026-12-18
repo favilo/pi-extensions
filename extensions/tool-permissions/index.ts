@@ -935,21 +935,18 @@ async function presentScrollablePermission(
   }
 
   let restoreToolCard: (() => void) | undefined;
-  const showInline = (): boolean => {
+  const showInline = (): (() => void) | undefined => {
     if (!toolCallId || !ctx.ui.getToolsExpanded || !ctx.ui.setToolsExpanded)
-      return false;
-    restoreToolCard = putPermissionPreviewInToolCard(toolCallId, {
+      return undefined;
+    return putPermissionPreviewInToolCard(toolCallId, {
       kind: "card",
       text: previewText ?? body,
     });
-    return restoreToolCard !== undefined;
   };
-  const showPlaceholder = (): void => {
-    if (toolCallId)
-      restoreToolCard = putPermissionPreviewInToolCard(toolCallId, {
-        kind: "pinned",
-      });
-  };
+  const showPlaceholder = () =>
+    toolCallId
+      ? putPermissionPreviewInToolCard(toolCallId, { kind: "pinned" })
+      : undefined;
   const legacyPlacement = (): ReturnType<
     NativeReviewActivation["placePreview"]
   > => {
@@ -958,11 +955,12 @@ async function presentScrollablePermission(
     if (prefersPinned) {
       const reviewId = trackPreview();
       if (typeof reviewId === "number") {
-        showPlaceholder();
+        restoreToolCard = showPlaceholder();
         return { kind: "pinned", reviewId };
       }
     }
-    if (showInline()) return { kind: "inline" };
+    restoreToolCard = showInline();
+    if (restoreToolCard) return { kind: "inline" };
     if (!prefersPinned) {
       const reviewId = trackPreview();
       if (typeof reviewId === "number") return { kind: "transcript", reviewId };
@@ -1030,7 +1028,7 @@ async function presentScrollablePermission(
             title,
             callReference,
             stickyHeader,
-            publishedPreview: publishedPreview || restoreToolCard !== undefined,
+            publishedPreview: publishedPreview || usesPiExpansion,
             ...(!activation && {
               canSave: Boolean(allowPattern && !allowPattern.editOnly),
               editOnly: allowPattern?.editOnly,

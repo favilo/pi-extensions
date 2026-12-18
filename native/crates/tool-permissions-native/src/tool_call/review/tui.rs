@@ -5,7 +5,7 @@ use super::{
     ToolCallId, WarningOutcome,
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
-use crate::interactive::preview::{SessionPreviews, bind_placement};
+use crate::interactive::preview::{PreviewCleanup, SessionPreviews, bind_placement};
 use crate::prompt::{PromptInteraction, QueuedPrompt, RegisteredRule};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
@@ -187,6 +187,7 @@ impl TuiPresenter {
         interaction: PromptInteraction,
         preview_target: Option<ToolCallId>,
         prefer_pinned: bool,
+        cleanup: PreviewCleanup,
     ) -> Result<Object<'env>> {
         let mut activated = Object::new(env)?;
         activated.set_named_property("signal", signal)?;
@@ -198,6 +199,7 @@ impl TuiPresenter {
                 self.previews.clone().zip(preview_target),
                 interaction,
                 prefer_pinned,
+                cleanup,
             )?,
         )?;
         Ok(activated)
@@ -230,6 +232,7 @@ impl TuiPresenter {
         let pending = if let (Some(queue), Some(interaction)) = (queue, interaction.as_ref()) {
             let resolving = interaction.clone();
             let closing = interaction.clone();
+            let cleanup = PreviewCleanup::default();
             queue
                 .present(
                     &env,
@@ -242,6 +245,7 @@ impl TuiPresenter {
                             interaction.clone(),
                             steering_target.clone(),
                             matches!(&review, ReviewRequest::Bash { .. }),
+                            cleanup.clone(),
                         )?;
                         bind_arguments(
                             &present,
@@ -251,8 +255,10 @@ impl TuiPresenter {
                     },
                     move |outcome| outcome.queue_resolution(resolving.has_saved_approval()),
                 )?
-                .finally(move |_| {
+                .finally(move |env| {
                     closing.take_settlement();
+                    // A Pi rendering error must not change the permission outcome.
+                    let _ = cleanup.restore(env);
                     Ok(())
                 })?
         } else {

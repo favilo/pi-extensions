@@ -154,8 +154,10 @@ tasks:
       and the bound subcommand list (RED 1d56c08a); legacy prompts still take
       their rendering metadata from TypeScript. Registered reviews now select
       pinned, inline, transcript, or prompt-only placement in Rust (RED
-      604dc395). Pi applies the card operation and restores the original card;
-      legacy selection is unchanged. The queued-edit smoke and per-tool
+      604dc395). Pi applies the card operation and supplies a restoration
+      callback. Rust calls it once on queue settlement, even if the presenter
+      never resolves after cancellation (RED ddfa31fb). Legacy selection and
+      cleanup are unchanged. The queued-edit smoke and per-tool
       rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed

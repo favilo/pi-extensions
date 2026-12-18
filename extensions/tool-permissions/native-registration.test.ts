@@ -482,10 +482,13 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
         canPublish: true,
         showInline: () => {
           cardOperations.push("inline");
-          return true;
+          return () => {};
         },
         showPlaceholder: () => {
           cardOperations.push("placeholder");
+          return () => {
+            cardOperations.push("restore");
+          };
         },
       };
       placements.push(activeReview?.placePreview(placementHost));
@@ -511,7 +514,7 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   );
   assert.equal(activation.interaction.isOpen(), false);
   assert.equal(result.delegated, false);
-  assert.deepEqual(cardOperations, ["placeholder"]);
+  assert.deepEqual(cardOperations, ["placeholder", "restore"]);
   const [placement] = placements;
   assert.ok(placement && typeof placement === "object");
   assert.ok("reviewId" in placement && typeof placement.reviewId === "number");
@@ -528,7 +531,7 @@ test("Rust tries the inline card before falling back to transcript or prompt", a
       placements.push(
         activation.placePreview({
           canPublish: placements.length < 2,
-          showInline: () => ++inlineAttempts === 1,
+          showInline: () => (++inlineAttempts === 1 ? () => {} : undefined),
           showPlaceholder: () =>
             assert.fail("a read must not use the Bash placeholder"),
         }),

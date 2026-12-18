@@ -84,8 +84,8 @@ export type NativeReviewActivation = {
   interaction: PromptInteraction;
   placePreview(host: {
     canPublish: boolean;
-    showInline?(): boolean;
-    showPlaceholder?(): void;
+    showInline?(): (() => void) | undefined;
+    showPlaceholder?(): (() => void) | undefined;
   }):
     | { kind: "pinned" | "transcript"; reviewId: number }
     | { kind: "inline" | "prompt" };
