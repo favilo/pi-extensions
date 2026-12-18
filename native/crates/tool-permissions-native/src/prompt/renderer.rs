@@ -9,10 +9,10 @@ pub struct PromptRenderModel {
     pub title: String,
     pub call_reference: Option<String>,
     pub sticky_header: Option<String>,
-    pub can_save: bool,
+    pub can_save: Option<bool>,
     pub edit_only: Option<bool>,
     pub published_preview: bool,
-    pub subcommands: Vec<String>,
+    pub subcommands: Option<Vec<String>>,
 }
 
 #[napi(string_enum = "snake_case")]
@@ -69,9 +69,13 @@ pub(crate) fn create<'env>(
         let width = ctx.get::<u32>(0)?;
         let styled = painter.styled.borrow_back(ctx.env)?;
         if interaction.subcommands_open() {
+            let commands = interaction.registered_rule().map_or_else(
+                || model.subcommands.as_deref().unwrap_or_default(),
+                |rule| rule.subcommands(),
+            );
             return render_subcommands(
                 &interaction,
-                &model.subcommands,
+                commands,
                 model.call_reference.as_deref(),
                 |style, text| styled.call(FnArgs::from((style, text, width))),
             );
@@ -153,8 +157,18 @@ fn render_review(
     } else {
         (SteeringEditorMode::Plain, false)
     };
-    let mut hints = interaction.render_hints(mode, model.can_save, has_message);
-    if model.edit_only == Some(true) && !interaction.is_steering() {
+    let (can_save, edit_only) = match interaction.registered_rule() {
+        Some(rule) => (
+            rule.can_quick_save(),
+            rule.can_edit() && !rule.can_quick_save(),
+        ),
+        None => (
+            model.can_save.unwrap_or(false),
+            model.edit_only.unwrap_or(false),
+        ),
+    };
+    let mut hints = interaction.render_hints(mode, can_save, has_message);
+    if edit_only && !interaction.is_steering() {
         hints
             .approval
             .push_str(" • Ctrl+E edit repo rule • Ctrl+Shift+E edit user rule");

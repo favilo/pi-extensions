@@ -148,10 +148,10 @@ type PromptRenderModel = {
   title: string;
   callReference?: string;
   stickyHeader?: string;
-  canSave: boolean;
+  canSave?: boolean;
   editOnly?: boolean;
   publishedPreview: boolean;
-  subcommands: string[];
+  subcommands?: string[];
 };
 
 type PromptPainter = {
@@ -516,7 +516,7 @@ function createFallbackRenderer(
       return [
         ...styled("heading", "Subcommand Rule Saving Mode:"),
         ...(model.callReference ? styled("muted", model.callReference) : []),
-        ...model.subcommands.flatMap((command, index) =>
+        ...(model.subcommands ?? []).flatMap((command, index) =>
           styled(
             selected.has(index) ? "success" : "dim",
             `  ${selected.has(index) ? "[x]" : "[ ]"} ${index + 1}. ${command}`,
@@ -525,14 +525,14 @@ function createFallbackRenderer(
         "",
         ...styled(
           "dim",
-          `1-${model.subcommands.length} toggle • a select all • Ctrl+A save project • Ctrl+Shift+A save user • Esc exit`,
+          `1-${model.subcommands?.length ?? 0} toggle • a select all • Ctrl+A save project • Ctrl+Shift+A save user • Esc exit`,
         ),
       ];
     }
     const steering = interaction.isSteering();
     const hints = interaction.renderHints(
       steering ? painter.editorMode() : "plain",
-      model.canSave,
+      model.canSave ?? false,
       steering && painter.hasMessage(),
     );
     const contentWidth = Math.max(1, width - 2);

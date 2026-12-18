@@ -54,21 +54,18 @@ impl PromptKeys {
     }
 
     fn for_registered_rule(mut self, rule: &RegisteredRule) -> Self {
-        use RegisteredRule::{Bash, CustomEditOnly, Disabled, Path};
-        let disabled: &[Key] = match rule {
-            Bash { .. } => &[],
-            Path { .. } => &[Key::Subcommands],
-            CustomEditOnly { .. } => &[Key::SaveUser, Key::SaveProject, Key::Subcommands],
-            Disabled => &[
-                Key::SaveUser,
-                Key::SaveProject,
-                Key::Subcommands,
-                Key::EditUserRule,
-                Key::EditProjectRule,
-            ],
-        };
-        for &key in disabled {
-            self.0 &= !(1 << key as u16);
+        for (supported, keys) in [
+            (rule.can_quick_save(), [Key::SaveUser, Key::SaveProject]),
+            (rule.can_edit(), [Key::EditUserRule, Key::EditProjectRule]),
+        ] {
+            if !supported {
+                for key in keys {
+                    self.0 &= !(1 << key as u16);
+                }
+            }
+        }
+        if rule.subcommands().is_empty() {
+            self.0 &= !(1 << Key::Subcommands as u16);
         }
         self
     }

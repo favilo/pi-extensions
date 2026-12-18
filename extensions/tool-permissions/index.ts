@@ -1004,10 +1004,12 @@ async function presentScrollablePermission(
             title,
             callReference,
             stickyHeader,
-            canSave: Boolean(allowPattern && !allowPattern.editOnly),
-            editOnly: allowPattern?.editOnly,
             publishedPreview: publishedPreview || restoreToolCard !== undefined,
-            subcommands: subcommandsToSave,
+            ...(!activation && {
+              canSave: Boolean(allowPattern && !allowPattern.editOnly),
+              editOnly: allowPattern?.editOnly,
+              subcommands: subcommandsToSave,
+            }),
           },
           {
             styled: (style, text, width) =>

@@ -119,7 +119,7 @@ impl PreviewReview {
 impl PromptInteraction {
     pub(crate) fn for_review(cwd: String, rule: RegisteredRule) -> Self {
         Self::with_subcommands(
-            rule.subcommand_count(),
+            rule.subcommands().len(),
             Some(RegisteredRuleSave { cwd, rule }),
         )
     }

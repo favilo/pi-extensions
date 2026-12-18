@@ -70,10 +70,18 @@ impl RegisteredRule {
         ))
     }
 
-    pub(super) fn subcommand_count(&self) -> usize {
+    pub(super) fn can_quick_save(&self) -> bool {
+        matches!(self, Self::Path { .. } | Self::Bash { .. })
+    }
+
+    pub(super) fn can_edit(&self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub(super) fn subcommands(&self) -> &[String] {
         match self {
-            Self::Bash { subcommands, .. } => subcommands.len(),
-            _ => 0,
+            Self::Bash { subcommands, .. } => subcommands,
+            _ => &[],
         }
     }
 }
