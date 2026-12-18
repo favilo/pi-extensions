@@ -191,6 +191,13 @@ impl Preview {
             format!("{header}\n\n{summary}")
         };
         let text = match &self.call_reference {
+            Some(reference) if self.pinned => {
+                let reference = theme
+                    .color
+                    .borrow_back(&env)?
+                    .call(FnArgs::from(("dim".to_owned(), reference.clone())))?;
+                format!("{reference}\n\n{text}")
+            }
             Some(reference) => format!("{reference}\n{text}"),
             None => text,
         };
