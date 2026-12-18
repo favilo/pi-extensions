@@ -24,6 +24,10 @@ boundary.
   The compatibility authorizer is optional at native registration. Without
   it, native routes still work and requests that need compatibility block.
   Production continues to supply it to preserve the existing behavior.
+  Registered custom tools with JSON scalar or null arguments now use native
+  policy. A reached mixed-field rule can stay native when both regex paths
+  deny, including when they match a path-specific deny rather than a catch-all.
+  Order-dependent cases without a shared deny retain the existing fallback.
 - **Deferred subagents.** Only `subagent` and `subagent-tool-request` reach
   `authorizeSubagentCall`. Launch and parent/child authorization stay in
   TypeScript until e24; result lookup and ordinary export remain native.

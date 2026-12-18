@@ -190,9 +190,7 @@ tasks:
     verify: test -f GLOSSARY.md
     risk: P2
     security: low
-    status: todo
+    status: passing
     evidence: >-
-      Define tool call card (the normal transcript item), active review (the
-      temporary highlighted card for the pending call), and approval prompt
-      (the separate controls for the decision). Keep implementation choices in
-      the story, not in the glossary.
+      [GLOSSARY.md](../../../GLOSSARY.md) defines tool call card, active review,
+      and approval prompt. Implementation choices remain in the story.
