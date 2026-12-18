@@ -1803,18 +1803,51 @@ test("Rust settles an export deny when a later catch-all makes field order irrel
   assert.equal(fixture.readAudit().decision, "deny_pattern");
 });
 
-test("Rust keeps export policy delegation when a reached rule is genuinely order dependent", async (t) => {
+test("Rust settles an export when both regex paths match a path-specific deny", async (t) => {
+  const fixture = createExportFixture(t, { compatibility: false, yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\ndeny = [{ path = '(?=export[.]json$)', content = '.+' }, { path = 'export[.]json$' }]\nallow = [{}]\n",
+  );
+
+  assert.deepEqual(await fixture.exportContext(), {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
+test("Rust keeps export policy delegation when neither regex path finds a deny", async (t) => {
   const fixture = createExportFixture(t, { yolo: true });
   writeFileSync(
     join(fixture.root, "permissions.toml"),
     "[permissions.write]\ndeny = [{ path = '(?=export[.]json$)', content = '.+' }]\n",
   );
 
-  const result = await fixture.exportContext();
-  assert.equal(result.delegated, true);
-  assert.deepEqual(result.result, {
+  assert.deepEqual((await fixture.exportContext()).result, {
     block: true,
     reason: "delegated to TypeScript",
+  });
+});
+
+test("Rust retains delegation when regex field order can change the permission decision", async (t) => {
+  const tool = "mcp__fixture__lookup";
+  const fixture = createExportFixture(t, { registeredTools: [tool] });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    `[permissions.${tool}]\ndeny = [{ query = '(?=.)', missing = '.' }, { query = '^\\d$' }]\nallow = [{}]\n`,
+  );
+
+  // If the missing field is checked first, Rust skips the first rule and
+  // denies on the second: Rust's digit class includes Arabic-Indic digits.
+  // If the lookahead is checked first, ECMAScript's ASCII digit class allows.
+  assert.deepEqual(await fixture.callTool(tool, { query: "١" }), {
+    result: { block: true, reason: "delegated to TypeScript" },
+    delegated: true,
   });
 });
 
