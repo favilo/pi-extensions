@@ -17,6 +17,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p "$scratch/agent" "$scratch/project"
+jq -n '{"tui.input.submit": "ctrl+y", "tui.input.newLine": "enter", "tui.editor.yank": []}' \
+  > "$scratch/agent/keybindings.json"
+TUI_SUBMIT_KEY=Ctrl+Y
 cat > "$scratch/editor" <<'EOF'
 #!/bin/sh
 set -eu
