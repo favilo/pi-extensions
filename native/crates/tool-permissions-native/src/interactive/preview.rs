@@ -15,7 +15,7 @@ use napi::bindgen_prelude::{
 };
 use napi::{Env, Result};
 use napi_derive::napi;
-use pi_api::{Pi, ScopedPi, TextRenderer};
+use pi_api::{Pi, ScopedPi, TextRenderer, ToolExpansion};
 
 type Color = FnArgs<(String, String)>;
 static NEXT_REVIEW: AtomicU32 = AtomicU32::new(1);
@@ -177,10 +177,23 @@ pub(crate) fn bind_placement(
             }
             Ok(false)
         };
+        let show_inline = || -> Result<bool> {
+            let Some(ui) = host.get::<Object>("ui")? else {
+                return Ok(false);
+            };
+            let Some(expansion) = ToolExpansion::from_ui(&ui)? else {
+                return Ok(false);
+            };
+            if !show("showInline")? {
+                return Ok(false);
+            }
+            expansion.expand(ctx.env)?;
+            Ok(true)
+        };
         let current = if prefer_pinned && let Some(review_id) = track()? {
             show("showPlaceholder")?;
             PreviewPlacement::Pinned { review_id }
-        } else if show("showInline")? {
+        } else if show_inline()? {
             PreviewPlacement::Inline {}
         } else if !prefer_pinned && let Some(review_id) = track()? {
             PreviewPlacement::Transcript { review_id }

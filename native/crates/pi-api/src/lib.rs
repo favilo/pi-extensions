@@ -25,7 +25,7 @@ pub use project_config::{ProjectConfig, ProjectTrustEntry};
 pub use regexp::JsRegExp;
 pub use session_scope::{Callback, ScopedPi};
 pub use text_diff::TextDiff;
-pub use ui_host::{TextRenderer, ThemeText, Ui};
+pub use ui_host::{TextRenderer, ThemeText, ToolExpansion, Ui};
 
 use napi::bindgen_prelude::{
     FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, JsValue, JsValuesTupleIntoVec,

@@ -83,6 +83,7 @@ export type NativeReviewActivation = {
   signal: AbortSignal;
   interaction: PromptInteraction;
   placePreview(host: {
+    ui?: Pick<PermissionContext["ui"], "getToolsExpanded" | "setToolsExpanded">;
     canPublish: boolean;
     showInline?(): (() => void) | undefined;
     showPlaceholder?(): (() => void) | undefined;

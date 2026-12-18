@@ -936,8 +936,7 @@ async function presentScrollablePermission(
 
   let restoreToolCard: (() => void) | undefined;
   const showInline = (): (() => void) | undefined => {
-    if (!toolCallId || !ctx.ui.getToolsExpanded || !ctx.ui.setToolsExpanded)
-      return undefined;
+    if (!toolCallId) return undefined;
     return putPermissionPreviewInToolCard(toolCallId, {
       kind: "card",
       text: previewText ?? body,
@@ -959,8 +958,10 @@ async function presentScrollablePermission(
         return { kind: "pinned", reviewId };
       }
     }
-    restoreToolCard = showInline();
-    if (restoreToolCard) return { kind: "inline" };
+    if (ctx.ui.getToolsExpanded && ctx.ui.setToolsExpanded) {
+      restoreToolCard = showInline();
+      if (restoreToolCard) return { kind: "inline" };
+    }
     if (!prefersPinned) {
       const reviewId = trackPreview();
       if (typeof reviewId === "number") return { kind: "transcript", reviewId };
@@ -969,6 +970,7 @@ async function presentScrollablePermission(
   };
   const placement = activation
     ? activation.placePreview({
+        ui: ctx.ui,
         canPublish: Boolean(toolCallId && typeof pi.appendEntry === "function"),
         showInline,
         showPlaceholder,
@@ -976,7 +978,7 @@ async function presentScrollablePermission(
     : legacyPlacement();
   const pinned = placement.kind === "pinned";
   const usesPiExpansion = placement.kind === "inline";
-  if (usesPiExpansion) ctx.ui.setToolsExpanded?.(true);
+  if (!activation && usesPiExpansion) ctx.ui.setToolsExpanded?.(true);
   const reviewId = "reviewId" in placement ? placement.reviewId : undefined;
   const publishedPreview = typeof reviewId === "number";
   const present = () =>

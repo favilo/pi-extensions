@@ -51,6 +51,28 @@ impl ThemeText {
     }
 }
 
+/// The Pi TUI capability for expanding inline tool cards.
+pub struct ToolExpansion(FunctionRef<bool, ()>);
+
+impl ToolExpansion {
+    /// # Errors
+    /// Pi exposes an invalid expansion capability or the setter cannot be bound.
+    pub fn from_ui(ui: &Object) -> Result<Option<Self>> {
+        if ui.get::<Function<(), bool>>("getToolsExpanded")?.is_none() {
+            return Ok(None);
+        }
+        ui.get::<Function<bool, ()>>("setToolsExpanded")?
+            .map(|setter| Ok(Self(setter.bind(*ui)?.create_ref()?)))
+            .transpose()
+    }
+
+    /// # Errors
+    /// Pi cannot expand the tool cards.
+    pub fn expand(&self, env: &Env) -> Result<()> {
+        self.0.borrow_back(env)?.call(true)
+    }
+}
+
 /// Draws prepared text using Pi's terminal width and styling rules.
 pub struct TextRenderer(FunctionRef<DrawText, Vec<String>>);
 
