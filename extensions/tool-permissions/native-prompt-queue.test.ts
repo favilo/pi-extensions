@@ -111,9 +111,18 @@ test("WASM drives activated steering without a generic TypeScript dispatcher", (
   const prompt = createPromptInteraction(0);
   const verdicts: unknown[] = [];
   const actions: string[] = [];
+  const expansion = {
+    expanded: true,
+    getToolsExpanded() {
+      return this.expanded;
+    },
+    setToolsExpanded(expanded: boolean) {
+      this.expanded = expanded;
+    },
+  };
   const host = {
     decode: (key: string) => ({
-      expand: false,
+      expand: key === "expand",
       tab: key === "tab",
       escape: false,
       approve: false,
@@ -127,6 +136,7 @@ test("WASM drives activated steering without a generic TypeScript dispatcher", (
     editorMode: () => "plain" as const,
     cancelled: () => false,
     activated: {
+      inlineExpansion: expansion,
       redraw: () => actions.push("redraw"),
       forwardToEditor: (data: string, focused: boolean) =>
         actions.push(`editor:${data}:${focused}`),
@@ -148,6 +158,8 @@ test("WASM drives activated steering without a generic TypeScript dispatcher", (
     focused: true,
     handleInput: prompt.createInputHandler(host),
   };
+  component.handleInput("expand");
+  assert.equal(expansion.expanded, false);
   component.handleInput("tab");
   component.handleInput("x");
   component.handleInput("deny");
@@ -155,7 +167,7 @@ test("WASM drives activated steering without a generic TypeScript dispatcher", (
   assert.deepEqual(verdicts, [
     { allowed: false, decision: "deny", steering: "choose another file" },
   ]);
-  assert.deepEqual(actions, ["redraw", "editor:x:true"]);
+  assert.deepEqual(actions, ["redraw", "redraw", "editor:x:true"]);
 });
 
 test("WASM resolves activated rule keys to typed operations without legacy dispatch", () => {
