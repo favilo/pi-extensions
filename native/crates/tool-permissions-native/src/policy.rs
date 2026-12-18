@@ -426,23 +426,26 @@ fn decision_with_arguments<'env>(
     let Some(permission) = scoped_rules(&mut permissions, key) else {
         return Ok(PermissionDecision::Ask);
     };
-    match decide_rules(permission, |rule| compatibility_precheck(rule, input)) {
-        Ok(decision) => return Ok(decision),
-        // With a catch-all deny, either the legacy Rust evaluation denies or
-        // it falls back to ECMAScript, which also reaches a deny. Run that
-        // evaluation here so host errors still take the compatibility route.
-        Err(CompatibilityPrecheck::AmbiguousOrder)
-            if permission.deny.iter().any(HashMap::is_empty) => {}
-        Err(CompatibilityPrecheck::AmbiguousOrder) => {
-            return Err(ScopedPolicyError::AmbiguousRegexOrder);
-        }
-        Err(CompatibilityPrecheck::UseEcmaScript) => {}
-    }
+    let require_shared_deny =
+        match decide_rules(permission, |rule| compatibility_precheck(rule, input)) {
+            Ok(decision) => return Ok(decision),
+            Err(CompatibilityPrecheck::AmbiguousOrder)
+                if rust_denies_or_uses_ecmascript(permission, input) =>
+            {
+                true
+            }
+            Err(CompatibilityPrecheck::AmbiguousOrder) => {
+                return Err(ScopedPolicyError::AmbiguousRegexOrder);
+            }
+            Err(CompatibilityPrecheck::UseEcmaScript) => false,
+        };
     let js = JsRegExp::from_env(&env)?;
     let arguments = LegacyInput::new(&env, arguments()?)?;
-    Ok(decide_rules(permission, |rule| {
-        arguments.matches_rule(rule, &js)
-    })?)
+    let decision = decide_rules(permission, |rule| arguments.matches_rule(rule, &js))?;
+    if require_shared_deny && decision != PermissionDecision::Deny {
+        return Err(ScopedPolicyError::AmbiguousRegexOrder);
+    }
+    Ok(decision)
 }
 
 pub(crate) fn decision_for_scoped_write(
@@ -568,6 +571,20 @@ fn compatibility_precheck(
         (true, false) => Ok(false),
         (false, false) => Ok(true),
     }
+}
+
+fn rust_denies_or_uses_ecmascript(
+    permission: &PolicyPermission,
+    input: &serde_json::Value,
+) -> bool {
+    // A mixed rule can only skip or restart the decision in ECMAScript. If
+    // every such rule skips, check that Rust still cannot reach any allow.
+    permission.deny.iter().any(|rule| {
+        matches!(
+            compatibility_precheck(rule, input),
+            Ok(true) | Err(CompatibilityPrecheck::UseEcmaScript)
+        )
+    })
 }
 
 fn matches_rule(rule: &HashMap<String, String>, input: &serde_json::Value) -> Result<bool, String> {

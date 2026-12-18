@@ -174,7 +174,13 @@ tasks:
       (export RED c06d5f00). Genuinely order-dependent policies still delegate.
       Strict Clippy, CI checks, the full suite (47 Rust and 514 TypeScript passed,
       1 skipped), eight bundled compatibility regressions, and all three Pi
-      smokes passed. The queued-edit smoke and per-tool rendering audit are deferred
+      smokes passed. Rust also settles a path-specific deny if checking the
+      ambiguous fields in either order leads to a deny (export RED 5835c7a7).
+      A disagreement between Rust and ECMAScript, or agreement without a deny,
+      keeps the existing fallback. Strict Clippy, CI checks, the full suite
+      (47 Rust and 516 TypeScript passed, 1 skipped), ten bundled compatibility
+      regressions, and all three Pi smokes passed. The queued-edit smoke and
+      per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
