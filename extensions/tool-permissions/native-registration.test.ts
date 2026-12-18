@@ -1785,6 +1785,24 @@ test("Rust settles an export deny before an unreachable mixed-field allow", asyn
   assert.equal(fixture.readAudit().decision, "deny_pattern");
 });
 
+test("Rust settles an export deny when a later catch-all makes field order irrelevant", async (t) => {
+  const fixture = createExportFixture(t, { compatibility: false, yolo: true });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\ndeny = [{ path = '(?=export[.]json$)', content = '.+' }, {}]\nallow = [{}]\n",
+  );
+
+  assert.deepEqual(await fixture.exportContext(), {
+    result: {
+      block: true,
+      reason: "Blocked write: arguments match a configured deny rule.",
+    },
+    delegated: false,
+    path: fixture.expectedPath,
+  });
+  assert.equal(fixture.readAudit().decision, "deny_pattern");
+});
+
 test("Rust keeps export policy delegation when a reached rule is genuinely order dependent", async (t) => {
   const fixture = createExportFixture(t, { yolo: true });
   writeFileSync(
