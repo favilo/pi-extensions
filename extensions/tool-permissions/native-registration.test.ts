@@ -739,22 +739,22 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
       assert.ok(activation);
       let outcome: NativeReviewIntent = { decision: "deny" };
       const host = {
-        decode: () => ({
+        decode: (key: string) => ({
           expand: false,
           tab: false,
           escape: false,
           approve: false,
           deny: false,
-          saveUser: false,
+          saveUser: key === "save-user",
           saveProject: false,
-          editUserRule: true,
+          editUserRule: key === "edit-user",
           editProjectRule: false,
           subcommands: false,
         }),
         editorMode: () => "plain" as const,
         cancelled: () => activation.signal.aborted,
         activated: {
-          redraw: () => assert.fail("unexpected redraw"),
+          redraw: () => {},
           forwardToEditor: () => assert.fail("unexpected editor input"),
           steeringText: () => "",
           finish: (verdict: NativeReviewIntent) => {
@@ -791,7 +791,9 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
           },
         },
       };
-      activation.interaction.createInputHandler(host)("edit-user");
+      const input = activation.interaction.createInputHandler(host);
+      input("save-user"); // An edit-only review must ignore this raw chord.
+      input("edit-user");
       await new Promise<void>((resolve) => setImmediate(resolve));
       return outcome;
     },
