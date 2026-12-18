@@ -850,7 +850,6 @@ async function presentScrollablePermission(
     }
   }
 
-  const rawLines = body.split("\n");
   const reportReviewedSave = (
     intent: RuleSaveIntent,
     scope: "project" | "user",
@@ -913,13 +912,14 @@ async function presentScrollablePermission(
     return reportReviewedSave(intent, scope, saved);
   };
 
-  const subcommandsToSave =
-    allowPattern?.subcommands ??
-    (allowPattern?.toolName === "bash" && (previewText || body)
-      ? evaluateBashSubcommands(previewText || body, ctx.cwd).subcommands.map(
-          (s) => s.normalized,
-        )
-      : []);
+  const subcommandsToSave = activation
+    ? []
+    : (allowPattern?.subcommands ??
+      (allowPattern?.toolName === "bash" && (previewText || body)
+        ? evaluateBashSubcommands(previewText || body, ctx.cwd).subcommands.map(
+            (s) => s.normalized,
+          )
+        : []));
 
   const interaction =
     activation?.interaction ??
@@ -1036,20 +1036,26 @@ async function presentScrollablePermission(
             }),
           },
           {
-            styled: (style, text, width) =>
-              wrapWithContinuation(
-                style === "heading"
-                  ? theme.fg("accent", theme.bold(text))
-                  : theme.fg(style, text),
-                width,
-                theme.fg("muted", "… "),
-              ),
-            body: (width) => {
-              const continuationPrefix = theme.fg("muted", "… ");
-              return rawLines.flatMap((line) =>
-                wrapWithContinuation(line, width, continuationPrefix),
-              );
-            },
+            ...(activation
+              ? { text: { body, theme, wrap: wrapWithContinuation } }
+              : {
+                  styled: (style, text, width) =>
+                    wrapWithContinuation(
+                      style === "heading"
+                        ? theme.fg("accent", theme.bold(text))
+                        : theme.fg(style, text),
+                      width,
+                      theme.fg("muted", "… "),
+                    ),
+                  body: (width) => {
+                    const continuationPrefix = theme.fg("muted", "… ");
+                    return body
+                      .split("\n")
+                      .flatMap((line) =>
+                        wrapWithContinuation(line, width, continuationPrefix),
+                      );
+                  },
+                }),
             editor: (width) => steeringEditor.render(width),
             editorMode,
             hasMessage: () => Boolean(steeringEditor.getValue().trim()),
@@ -2658,6 +2664,29 @@ function presentRegisteredPermissionReview(
   steering: RegistrationSteering,
   activation?: NativeReviewActivation,
 ): Promise<NativeReviewIntent | PermissionResult> {
+  if (activation) {
+    const { review } = request;
+    const toolCallId =
+      request.kind === "policy_warning" && !request.review.toolName
+        ? undefined
+        : review.toolCallId;
+    return presentScrollablePermission(
+      pi,
+      context,
+      review.title,
+      review.body,
+      undefined,
+      request.kind === "destination" ? request.review.stickyHeader : undefined,
+      activation.signal,
+      toolCallId,
+      request.kind === "bash"
+        ? request.review.command
+        : request.kind === "destination"
+          ? request.review.previewText
+          : undefined,
+      activation,
+    ).then(({ decision, steering }) => ({ decision, steering }));
+  }
   const ctx: PermissionContext = {
     ...context,
     cwd: request.review.cwd,
@@ -2667,40 +2696,24 @@ function presentRegisteredPermissionReview(
     discardNativeSteering: undefined,
     trackNativePreview: steering.trackPermissionPreview,
   };
-  const present = async (
+  const present = (
     target: ScrollablePermissionRequest,
     title: string,
     body: string,
     allowPattern?: AllowPatternOption,
     stickyHeader?: string,
     previewText?: string,
-  ): Promise<NativeReviewIntent | PermissionResult> => {
-    if (!activation) {
-      return askScrollablePermission(
-        pi,
-        ctx,
-        target,
-        title,
-        body,
-        allowPattern,
-        stickyHeader,
-        previewText,
-      );
-    }
-    const { decision, steering } = await presentScrollablePermission(
+  ) =>
+    askScrollablePermission(
       pi,
       ctx,
+      target,
       title,
       body,
       allowPattern,
       stickyHeader,
-      activation.signal,
-      target.toolCallId,
       previewText,
-      activation,
     );
-    return { decision, steering };
-  };
   if (request.kind === "policy_warning") {
     const { review } = request;
     return present(

@@ -801,8 +801,6 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
     async presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
       const painter = {
-        styled: (_style: string, text: string) => [text],
-        body: () => [],
         editor: () => [],
         editorMode: () => "plain" as const,
         hasMessage: () => false,

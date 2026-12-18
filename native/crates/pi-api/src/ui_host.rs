@@ -20,6 +20,37 @@ type Notify = FunctionRef<FnArgs<(String, String)>, ()>;
 type EditorComponent = FunctionRef<(), HostEditorComponent>;
 type DrawText = FnArgs<(String, u32)>;
 
+/// Pi's theme methods, bound to their original JavaScript receiver.
+pub struct ThemeText {
+    color: FunctionRef<FnArgs<(String, String)>, String>,
+    bold: FunctionRef<String, String>,
+}
+
+impl ThemeText {
+    /// # Errors
+    /// The theme cannot supply its foreground or bold formatter.
+    pub fn new(theme: &Object) -> Result<Self> {
+        Ok(Self {
+            color: bind_required(theme, "fg")?,
+            bold: bind_required(theme, "bold")?,
+        })
+    }
+
+    /// # Errors
+    /// The host theme could not apply the requested color.
+    pub fn color(&self, env: &Env, color: &str, text: String) -> Result<String> {
+        self.color
+            .borrow_back(env)?
+            .call(FnArgs::from((color.to_owned(), text)))
+    }
+
+    /// # Errors
+    /// The host theme could not apply bold text.
+    pub fn bold(&self, env: &Env, text: String) -> Result<String> {
+        self.bold.borrow_back(env)?.call(text)
+    }
+}
+
 /// Draws prepared text using Pi's terminal width and styling rules.
 pub struct TextRenderer(FunctionRef<DrawText, Vec<String>>);
 

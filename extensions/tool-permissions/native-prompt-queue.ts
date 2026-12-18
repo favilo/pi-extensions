@@ -154,13 +154,25 @@ type PromptRenderModel = {
   subcommands?: string[];
 };
 
-type PromptPainter = {
+type LegacyPromptText = {
   styled(style: PromptStyle, text: string, width: number): string[];
   body(width: number): string[];
+};
+
+type PromptPainter = {
   editor(width: number): string[];
   editorMode(): SteeringEditorMode;
   hasMessage(): boolean;
-};
+} & (
+  | LegacyPromptText
+  | {
+      text: {
+        body: string;
+        theme: object;
+        wrap(text: string, width: number, continuationPrefix: string): string[];
+      };
+    }
+);
 
 type PromptBindings = {
   render(width: number): string[];
@@ -359,6 +371,8 @@ export function createPromptInteraction(
       };
     },
     createRenderer(model, painter) {
+      if (!("styled" in painter))
+        throw new Error("Native prompt renderer is unavailable.");
       return createFallbackRenderer(this, model, painter);
     },
     isOpen: () => open,
@@ -505,7 +519,7 @@ function routeFallbackInput(
 function createFallbackRenderer(
   interaction: FallbackPromptInteraction,
   model: PromptRenderModel,
-  painter: PromptPainter,
+  painter: PromptPainter & LegacyPromptText,
 ): (width: number) => string[] {
   return (width) => {
     if (!interaction.isOpen()) return [];

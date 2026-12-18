@@ -1,6 +1,7 @@
 use napi::bindgen_prelude::{FnArgs, Function, FunctionRef, JsObjectValue, Object};
 use napi::{Env, Result};
 use napi_derive::napi;
+use pi_api::ThemeText;
 
 use super::interaction::{PromptInteraction, SteeringEditorMode};
 
@@ -24,10 +25,85 @@ pub enum PromptStyle {
 }
 
 type Styled = FnArgs<(PromptStyle, String, u32)>;
+type Wrap = FnArgs<(String, u32, String)>;
+
+struct DirectText {
+    theme: ThemeText,
+    wrap: FunctionRef<Wrap, Vec<String>>,
+    body: String,
+}
+
+impl DirectText {
+    fn from_host(host: Object) -> Result<Self> {
+        Ok(Self {
+            theme: ThemeText::new(&host.get_named_property("theme")?)?,
+            wrap: host
+                .get_named_property::<Function<Wrap, Vec<String>>>("wrap")?
+                .create_ref()?,
+            body: host.get_named_property("body")?,
+        })
+    }
+
+    fn wrap(&self, env: &Env, text: String, width: u32) -> Result<Vec<String>> {
+        let prefix = self.theme.color(env, "muted", "… ".to_owned())?;
+        self.wrap
+            .borrow_back(env)?
+            .call(FnArgs::from((text, width, prefix)))
+    }
+}
+
+enum PromptText {
+    Direct(DirectText),
+    Legacy {
+        styled: FunctionRef<Styled, Vec<String>>,
+        body: FunctionRef<u32, Vec<String>>,
+    },
+}
+
+impl PromptText {
+    fn styled(
+        &self,
+        env: &Env,
+        style: PromptStyle,
+        text: String,
+        width: u32,
+    ) -> Result<Vec<String>> {
+        match self {
+            Self::Direct(direct) => {
+                let text = match style {
+                    PromptStyle::Heading => {
+                        direct
+                            .theme
+                            .color(env, "accent", direct.theme.bold(env, text)?)?
+                    }
+                    PromptStyle::Muted => direct.theme.color(env, "muted", text)?,
+                    PromptStyle::Dim => direct.theme.color(env, "dim", text)?,
+                    PromptStyle::Success => direct.theme.color(env, "success", text)?,
+                };
+                direct.wrap(env, text, width)
+            }
+            Self::Legacy { styled, .. } => styled
+                .borrow_back(env)?
+                .call(FnArgs::from((style, text, width))),
+        }
+    }
+
+    fn body(&self, env: &Env, width: u32) -> Result<Vec<String>> {
+        match self {
+            Self::Direct(direct) => {
+                let mut lines = Vec::new();
+                for line in direct.body.split('\n') {
+                    lines.extend(direct.wrap(env, line.to_owned(), width)?);
+                }
+                Ok(lines)
+            }
+            Self::Legacy { body, .. } => body.borrow_back(env)?.call(width),
+        }
+    }
+}
 
 struct PromptPainter {
-    styled: FunctionRef<Styled, Vec<String>>,
-    body: FunctionRef<u32, Vec<String>>,
+    text: PromptText,
     editor: FunctionRef<u32, Vec<String>>,
     editor_mode: FunctionRef<(), SteeringEditorMode>,
     has_message: FunctionRef<(), bool>,
@@ -36,12 +112,18 @@ struct PromptPainter {
 impl PromptPainter {
     fn from_host(host: &Object) -> Result<Self> {
         Ok(Self {
-            styled: host
-                .get_named_property::<Function<Styled, Vec<String>>>("styled")?
-                .create_ref()?,
-            body: host
-                .get_named_property::<Function<u32, Vec<String>>>("body")?
-                .create_ref()?,
+            text: if let Some(text) = host.get::<Object>("text")? {
+                PromptText::Direct(DirectText::from_host(text)?)
+            } else {
+                PromptText::Legacy {
+                    styled: host
+                        .get_named_property::<Function<Styled, Vec<String>>>("styled")?
+                        .create_ref()?,
+                    body: host
+                        .get_named_property::<Function<u32, Vec<String>>>("body")?
+                        .create_ref()?,
+                }
+            },
             editor: host
                 .get_named_property::<Function<u32, Vec<String>>>("editor")?
                 .create_ref()?,
@@ -67,7 +149,6 @@ pub(crate) fn create<'env>(
             return Ok(Vec::new());
         }
         let width = ctx.get::<u32>(0)?;
-        let styled = painter.styled.borrow_back(ctx.env)?;
         if interaction.subcommands_open() {
             let commands = interaction.registered_rule().map_or_else(
                 || model.subcommands.as_deref().unwrap_or_default(),
@@ -77,10 +158,10 @@ pub(crate) fn create<'env>(
                 &interaction,
                 commands,
                 model.call_reference.as_deref(),
-                |style, text| styled.call(FnArgs::from((style, text, width))),
+                |style, text| painter.text.styled(ctx.env, style, text, width),
             );
         }
-        render_review(*ctx.env, &interaction, &model, &painter, &styled, width)
+        render_review(*ctx.env, &interaction, &model, &painter, width)
     })
 }
 
@@ -127,10 +208,9 @@ fn render_review(
     interaction: &PromptInteraction,
     model: &PromptRenderModel,
     painter: &PromptPainter,
-    styled: &Function<Styled, Vec<String>>,
     width: u32,
 ) -> Result<Vec<String>> {
-    let style = |color, text| styled.call(FnArgs::from((color, text, width)));
+    let style = |color, text| painter.text.styled(&env, color, text, width);
     let mut lines = style(PromptStyle::Heading, model.title.clone())?;
     if let Some(reference) = &model.call_reference {
         lines.extend(style(PromptStyle::Muted, reference.clone())?);
@@ -146,7 +226,7 @@ fn render_review(
             "Review permission preview above in terminal scrollback.".to_owned(),
         )?);
     } else {
-        lines.extend(painter.body.borrow_back(&env)?.call(content_width)?);
+        lines.extend(painter.text.body(&env, content_width)?);
     }
     lines.push(String::new());
     let (mode, has_message) = if interaction.is_steering() {
