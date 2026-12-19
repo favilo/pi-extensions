@@ -58,7 +58,7 @@ type NativeBashReview = {
   command: string;
   title: string;
   body: string;
-  inputJson?: string;
+  inputJson: string;
   suggestedPattern: string;
   subcommands: string[];
 };
@@ -73,7 +73,16 @@ type NativeCustomReview = {
   ruleDraft?: Record<string, string>;
 };
 
+type NativeActivatedReview = {
+  title: string;
+  body: string;
+  toolCallId?: string;
+  stickyHeader?: string;
+  previewText?: string;
+};
+
 export type NativePermissionReview =
+  | { kind: "activated"; review: NativeActivatedReview }
   | { kind: "destination"; review: NativeDestinationReview }
   | { kind: "policy_warning"; review: NativePolicyWarning }
   | { kind: "bash"; review: NativeBashReview }

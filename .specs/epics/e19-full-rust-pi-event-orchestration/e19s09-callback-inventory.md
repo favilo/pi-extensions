@@ -9,9 +9,10 @@ boundary.
 
 - **Activated rich reviews.** Rust owns the queue, verdicts, steering, rule
   writes, editor files, shortcut hints, preview placement, and card restoration.
-  The activated route no longer constructs a legacy rule draft, re-parses Bash,
-  or sends legacy raw argument JSON to the presenter. It still sends the text
-  needed to display the review.
+  The activated presenter receives a display-only payload: title, body, and any
+  call reference, sticky header, or preview text chosen by Rust. Rule drafts,
+  suggested patterns, Bash subcommands, and raw argument JSON do not cross this
+  path. The no-session presenter still receives the legacy request.
 - **Pi/TUI primitives.** Rust calls Pi's theme through `pi_api::ThemeText` and
   draws transcript text through `pi_api::TextRenderer`. For activated inline
   previews Rust opens and toggles Pi tool cards through `ToolExpansion`.

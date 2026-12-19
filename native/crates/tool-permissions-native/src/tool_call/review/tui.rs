@@ -28,52 +28,41 @@ pub enum ReviewRequest {
     PolicyWarning { review: PolicyWarningReview },
     Bash { review: BashReview },
     Custom { review: CustomReview },
+    Activated { review: ActivatedReview },
 }
-impl ReviewRequest {
-    fn for_activated_presenter(mut self) -> Self {
-        // Only the legacy presenter passes raw arguments back to its queue.
-        match &mut self {
-            Self::Destination { review } => review.input_json = None,
-            Self::Bash { review } => review.input_json = None,
-            Self::Custom { review } => review.input_json = None,
-            Self::PolicyWarning { .. } => {}
-        }
-        self
-    }
 
-    fn interaction(&self) -> PromptInteraction {
-        let (cwd, rule) = match self {
+#[napi(object)]
+pub struct ActivatedReview {
+    pub tool_call_id: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub sticky_header: Option<String>,
+    pub preview_text: Option<String>,
+}
+
+impl ReviewRequest {
+    fn for_activated_presenter(self, target: Option<ToolCallId>) -> Self {
+        let (title, body, sticky_header, preview_text) = match self {
             Self::Destination { review } => (
-                &review.cwd,
-                RegisteredRule::Path {
-                    tool: review.tool_name.unwrap_or(ReviewTool::Write).name(),
-                    pattern: review.suggested_pattern.clone(),
-                    subject: review.path.clone(),
-                },
+                review.title,
+                review.body,
+                review.sticky_header,
+                review.preview_text,
             ),
-            Self::Bash { review } => (
-                &review.cwd,
-                RegisteredRule::Bash {
-                    pattern: review.suggested_pattern.clone(),
-                    subcommands: review.subcommands.clone(),
-                    subject: review.command.clone(),
-                },
-            ),
-            Self::Custom { review } => (
-                &review.cwd,
-                review
-                    .rule_draft
-                    .as_ref()
-                    .map_or(RegisteredRule::Disabled, |draft| {
-                        RegisteredRule::CustomEditOnly {
-                            tool: review.custom_tool.clone(),
-                            draft: draft.clone(),
-                        }
-                    }),
-            ),
-            Self::PolicyWarning { review } => (&review.cwd, RegisteredRule::Disabled),
+            Self::Bash { review } => (review.title, review.body, None, Some(review.command)),
+            Self::Custom { review } => (review.title, review.body, None, None),
+            Self::PolicyWarning { review } => (review.title, review.body, None, None),
+            Self::Activated { .. } => return self,
         };
-        PromptInteraction::for_review(cwd.clone(), rule)
+        Self::Activated {
+            review: ActivatedReview {
+                tool_call_id: target.map(ToolCallId::into_string),
+                title,
+                body,
+                sticky_header,
+                preview_text,
+            },
+        }
     }
 }
 
@@ -116,6 +105,41 @@ pub(crate) struct PolicyWarningReview {
 }
 
 impl TuiReview {
+    fn interaction(&self) -> PromptInteraction {
+        let (cwd, rule) = match self {
+            Self::Destination(review) => (
+                &review.cwd,
+                RegisteredRule::Path {
+                    tool: review.tool_name.unwrap_or(ReviewTool::Write).name(),
+                    pattern: review.suggested_pattern.clone(),
+                    subject: review.path.clone(),
+                },
+            ),
+            Self::Bash(review) => (
+                &review.cwd,
+                RegisteredRule::Bash {
+                    pattern: review.suggested_pattern.clone(),
+                    subcommands: review.subcommands.clone(),
+                    subject: review.command.clone(),
+                },
+            ),
+            Self::Custom(review) => (
+                &review.cwd,
+                review
+                    .rule_draft
+                    .as_ref()
+                    .map_or(RegisteredRule::Disabled, |draft| {
+                        RegisteredRule::CustomEditOnly {
+                            tool: review.custom_tool.clone(),
+                            draft: draft.clone(),
+                        }
+                    }),
+            ),
+            Self::Policy { warning, .. } => (&warning.cwd, RegisteredRule::Disabled),
+        };
+        PromptInteraction::for_review(cwd.clone(), rule)
+    }
+
     fn tool_call_id(&self) -> Option<ToolCallId> {
         match self {
             Self::Destination(review) => ToolCallId::parse(&review.tool_call_id).ok(),
@@ -236,10 +260,10 @@ impl TuiPresenter {
             TuiReview::Policy { warning, .. } if warning.tool_name().is_none() => None,
             _ => tool_call_id,
         };
+        let interaction = queue.as_ref().map(|_| review.interaction());
         let (review, target) = review.into_request();
         let result_state = Arc::clone(&self.result_state);
         let present = self.present_review.borrow_back(&env)?;
-        let interaction = queue.as_ref().map(|_| review.interaction());
         let pending = if let (Some(queue), Some(interaction)) = (queue, interaction.as_ref()) {
             let resolving = interaction.clone();
             let closing = interaction.clone();
@@ -262,7 +286,7 @@ impl TuiPresenter {
                             &present,
                             FnArgs::from((
                                 (),
-                                review.for_activated_presenter(),
+                                review.for_activated_presenter(steering_target.clone()),
                                 context.to_unknown(),
                                 activation,
                             )),

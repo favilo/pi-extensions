@@ -2674,29 +2674,25 @@ function presentRegisteredPermissionReview(
   steering: RegistrationSteering,
   activation?: NativeReviewActivation,
 ): Promise<NativeReviewIntent | PermissionResult> {
-  if (activation) {
+  if (request.kind === "activated") {
+    if (!activation)
+      throw new Error("Permission review activation is unavailable.");
     const { review } = request;
-    const toolCallId =
-      request.kind === "policy_warning" && !request.review.toolName
-        ? undefined
-        : review.toolCallId;
     return presentScrollablePermission(
       pi,
       context,
       review.title,
       review.body,
       undefined,
-      request.kind === "destination" ? request.review.stickyHeader : undefined,
+      review.stickyHeader,
       activation.signal,
-      toolCallId,
-      request.kind === "bash"
-        ? request.review.command
-        : request.kind === "destination"
-          ? request.review.previewText
-          : undefined,
+      review.toolCallId,
+      review.previewText,
       activation,
     ).then(({ decision, steering }) => ({ decision, steering }));
   }
+  if (activation)
+    throw new Error("Activated permission review display is unavailable.");
   const ctx: PermissionContext = {
     ...context,
     cwd: request.review.cwd,
@@ -2765,9 +2761,6 @@ function presentRegisteredPermissionReview(
   }
   if (request.kind === "bash") {
     const { review } = request;
-    if (review.inputJson === undefined) {
-      throw new Error("Bash permission review input is unavailable.");
-    }
     return present(
       {
         actor: { kind: "main" },

@@ -185,7 +185,12 @@ tasks:
       bundled regressions, npm run check, the full suite (47 Rust and 517
       TypeScript passed, 1 skipped), and all three Pi smokes passed. The first
       check run hit the known background-Bash cancellation timing failure;
-      a full retry passed. The queued-edit smoke and per-tool rendering audit
+      a full retry passed. Activated reviews now carry only display text and
+      the optional call reference, sticky header, and preview selected in Rust
+      (RED 1b50043b). No-session requests keep the legacy payload. Strict
+      Clippy, all 120 bundled registration tests, npm run check, the full suite
+      (47 Rust and 517 TypeScript passed, 1 skipped), and all three Pi smokes
+      passed on this change. The queued-edit smoke and per-tool rendering audit
       are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
