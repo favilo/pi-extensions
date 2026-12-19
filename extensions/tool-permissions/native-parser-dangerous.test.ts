@@ -14,7 +14,7 @@ test("native parser rejects process-substitution redirects", (t) => {
     | undefined;
   try {
     parse = (
-      createRequire(import.meta.url)("./native/generated/index.js") as {
+      createRequire(import.meta.url)("../../native/generated/index.js") as {
         parse?: typeof parse;
       }
     ).parse;
@@ -56,7 +56,7 @@ test("native parser extracts command substitutions nested inside double quotes",
     | undefined;
   try {
     parse = (
-      createRequire(import.meta.url)("./native/generated/index.js") as {
+      createRequire(import.meta.url)("../../native/generated/index.js") as {
         parse?: typeof parse;
       }
     ).parse;

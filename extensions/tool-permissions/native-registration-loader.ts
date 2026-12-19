@@ -1,4 +1,11 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ToolCallEvent,
+} from "@earendil-works/pi-coding-agent";
+import type { NativeNodeHost } from "./node-host.ts";
+import type { PermissionContext, PermissionResult } from "./index.ts";
+import type { PromptInteraction } from "./native-prompt-queue.ts";
+import type { NativeProjectConfig } from "./pi-project-config.ts";
 import {
   createNativeProbeRequest,
   decodeNativeProbeResponse,
@@ -20,21 +27,111 @@ type NativeRegistrationHost = Pick<
   "on" | "registerCommand" | "registerEntryRenderer"
 >;
 
+type NativePathReviewTool = "read" | "grep" | "find" | "ls" | "write" | "edit";
+
+type NativeDestinationReview = {
+  toolCallId: string;
+  cwd: string;
+  path: string;
+  title: string;
+  stickyHeader?: string;
+  toolName?: NativePathReviewTool;
+  inputJson?: string;
+  body: string;
+  previewText?: string;
+  suggestedPattern: string;
+};
+
+type NativePolicyWarning = {
+  toolCallId: string;
+  cwd: string;
+  path: string;
+  title: string;
+  body: string;
+  diagnostic: string;
+  toolName?: NativePathReviewTool;
+};
+
+type NativeBashReview = {
+  toolCallId: string;
+  cwd: string;
+  command: string;
+  title: string;
+  body: string;
+  inputJson: string;
+  suggestedPattern: string;
+  subcommands: string[];
+};
+
+type NativeCustomReview = {
+  toolCallId: string;
+  cwd: string;
+  customTool: string;
+  title: string;
+  body: string;
+  inputJson?: string;
+  ruleDraft?: Record<string, string>;
+};
+
+export type NativePermissionReview =
+  | { kind: "destination"; review: NativeDestinationReview }
+  | { kind: "policy_warning"; review: NativePolicyWarning }
+  | { kind: "bash"; review: NativeBashReview }
+  | { kind: "custom"; review: NativeCustomReview };
+
+export type NativeReviewActivation = {
+  signal: AbortSignal;
+  interaction: PromptInteraction;
+  placePreview(host: {
+    ui?: Pick<PermissionContext["ui"], "getToolsExpanded" | "setToolsExpanded">;
+    canPublish: boolean;
+    showInline?(): (() => void) | undefined;
+    showPlaceholder?(): (() => void) | undefined;
+  }):
+    | { kind: "pinned" | "transcript"; reviewId: number }
+    | { kind: "inline" | "prompt" };
+};
+
+/** The activated presenter reports intent; Rust verifies saves and settles the review. */
+export type NativeReviewIntent = Pick<
+  PermissionResult,
+  "decision" | "steering"
+>;
+
 export type NativeRegistrationBridge = {
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
-  /** Temporary host boundary for UI, filesystem, and Pi-specific authorization behavior. */
+  /** Temporary fallback for non-subagent calls Rust cannot settle. */
   authorizeToolCall?(event: unknown, context: unknown): unknown;
-  renderPermissionPreview?(
-    entry: unknown,
-    options: unknown,
-    theme: unknown,
+  /** Existing launch and child-bridge authorization, retained until e24. */
+  authorizeSubagentCall?(
+    event: ToolCallEvent,
+    context: PermissionContext,
   ): unknown;
-  handleSessionStart?(event: unknown, ctx: unknown): unknown;
-  authorizeToolCall?(event: unknown, context: unknown): unknown;
-  handleToolResult?(event: unknown, ctx: unknown): unknown;
-  handleSessionShutdown?(event: unknown, ctx: unknown): unknown;
-  handlePermissionsCommand?(args: unknown, ctx: unknown): unknown;
+  /** Pi's edit engine without writing to disk. A string is the engine error. */
+  editPreflight?(
+    path: string,
+    edits: import("./edit-preflight.ts").EditPair[],
+  ): Promise<import("./edit-preflight.ts").EditDryRun>;
+  /** Pi’s diff formatting primitives; Rust decides what to review or deny. */
+  diffPreview?: {
+    generate(before: string, after: string, contextLines: number): string;
+    render(diff: string, path: string): string;
+  };
+  /** An activation carries the Rust-owned interaction and preview registration. */
+  presentPermissionReview?(
+    review: NativePermissionReview,
+    context: PermissionContext,
+    activation?: NativeReviewActivation,
+  ): Promise<NativeReviewIntent | PermissionResult>;
+  trackPermissionPreview?(
+    toolCallId: string,
+    review: PromptInteraction,
+  ): number | null;
+  textRenderer?: { renderText(text: string, width: number): string[] };
+  /** Launch an external editor with the Pi TUI suspended and terminal inherited. */
+  launchExternalEditor?(tui: unknown, path: string): Promise<boolean>;
+  projectConfig?: NativeProjectConfig;
 };
 
 type NativeRegistrationModule = {
@@ -47,12 +144,14 @@ type NativeRegistrationModule = {
     },
     pi: NativeRegistrationHost,
     bridge?: NativeRegistrationBridge,
+    nodeHost?: NativeNodeHost,
   ): unknown;
 };
 
 export function registerNativeToolPermissionsCallbacks(
   pi: NativeRegistrationHost,
   bridge?: NativeRegistrationBridge,
+  _nodeHost?: NativeNodeHost,
 ): NativeRegistrationResult {
   const packagePath = resolveNativePackagePath();
   if (!packagePath)
@@ -86,6 +185,7 @@ export function registerNativeToolPermissionsCallbacks(
       },
       pi,
       bridge,
+      _nodeHost,
     ) as Record<string, unknown>;
     if (!response || typeof response !== "object" || Array.isArray(response))
       return {

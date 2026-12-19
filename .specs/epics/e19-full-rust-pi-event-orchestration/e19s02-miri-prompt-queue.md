@@ -134,13 +134,13 @@ Each behavioral change uses a failing behavioral test in a separate Jujutsu chan
 1. Build the native WASM package and run the focused prompt-queue tests.
 2. Confirm the async tracer progresses through the generated loader and presenter runs on its owning JS thread.
 3. Confirm FIFO, identity binding, throws, rejections, malformed results, cancellation, shutdown, and late-result denial.
-4. Run `npm run check`; optionally run `cargo +nightly miri test --manifest-path extensions/tool-permissions/native/Cargo.toml -p tool-permissions-native prompt_queue` as a Rust-only check.
+4. Run `npm run check`; optionally run `cargo +nightly miri test --manifest-path native/Cargo.toml -p tool-permissions-native prompt_queue` as a Rust-only check.
 
 ## Prior Art
 
 - **Adopt/verify:** `napi-async-runtime` 0.2.10, https://docs.rs/napi-async-runtime/0.2.10/napi_async_runtime/. Its `install(RuntimeOptions)` registers an async-runtime backend; its CurrentThread WASM flavor requires generated-loader task/timer hosts.
 - **Compose:** napi-rs `ThreadsafeFunction::call_async_catch` and `Promise<T>`, https://napi.rs/docs/concepts/threadsafe-function and https://napi.rs/docs/concepts/async-runtime. The first await obtains the presenter's JavaScript promise; the second obtains its owned resolution.
-- **Retain until replaced:** `extensions/tool-permissions/native/crates/tool-permissions-native/src/prompt_queue.rs` is the current single-queue implementation and compatibility baseline.
+- **Retain until replaced:** `native/crates/tool-permissions-native/src/prompt_queue.rs` is the current single-queue implementation and compatibility baseline.
 - **Compose, with host lifecycle tests:** napi-rs 3.16.2 `src/bindgen_runtime/env_registration.rs` keeps per-load records keyed by the live `napi_env`, assigns each registration a non-reused ID, and removes the record in an environment cleanup hook before address reuse. Its registration IDs and lookup are `pub(crate)`, not a public identity API. A project-owned registry could follow this pattern, but must verify registration, cleanup ordering, address reuse, and WASI teardown; do not dereference or retain `Env` across suspension.
 - **Avoid unowned instance-data slot:** napi-rs 3.16.2 `Env::set_instance_data` documents replacing existing per-environment data without running the previous finalizer. The slot cannot be assumed exclusive; the installed emnapi implementation also stores one instance-data value per environment. Do not claim it without an explicit ownership contract.
 - **Lifecycle experiment:** repeated generated WASI loader creation and disposal yielded the same numeric env address on each independent WASM instance. This shows address reuse across instances, not reuse inside one shared registry. A deterministic registry test supplies the same key after cleanup and checks a fresh ID and stale-cleanup isolation. A further loader probe disposed with a pending presenter, settled its old promise late, and observed a later same-tool-ID prompt deny; the old prompt's post-disposal promise was not asserted to settle.

@@ -1,0 +1,90 @@
+story_id: e19s05
+verified_at: '2026-12-01'
+verifier: verify-work
+status: accepted
+phases:
+  mechanical:
+    - command: npm run check
+      exit_code: 0
+      evidence: Native build, TypeScript typecheck, Clippy, Rust tests, and 410 preflight tests passed.
+    - command: npm test -- extensions/tool-permissions
+      exit_code: 0
+      evidence: 46 Rust tests passed; TypeScript runner reported 412 passed, 1 skipped, and 0 failed.
+  terminal_verdict:
+    command: npm run smoke:permissions-tui
+    exit_code: 0
+    note: Output captured from a single fresh PTY run with a temporary home and offline provider.
+    output: '
+
+      > pi-extensions@0.1.0 smoke:permissions-tui
+
+      > bash scripts/smoke-permissions-tui.sh
+
+
+      Found after 714ms
+
+      Found after 109ms
+
+      Found after 59ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 0ms
+
+      Found after 203ms
+
+      Found after 0ms
+
+      # permissions smoke editor
+
+      Found after 0ms
+
+      Permissions TUI smoke passed.
+
+'
+  user_observable_uat:
+    status: accepted
+    method: agent-tui exercised the real Pi terminal with the production WASM dialog.
+    steps:
+      - action: Press Ctrl+O twice during the review.
+        observed: The separate permission preview collapsed and expanded.
+      - action: Open steering with Tab, enter a reason, and press Ctrl+D.
+        observed: The result carried the reason, the tool did not run, and the permission preview disappeared.
+      - action: Abort a second review and submit another request.
+        observed: Pi reported the abort; the tool did not run, and the next review opened.
+      - action: Run /permissions user and type after the editor exits.
+        observed: The isolated policy contains the sentinel and Pi accepted input again.
+    acceptance: User accepted the recorded live terminal run; no personal rerun was claimed.
+  security:
+    status: reviewed
+    report: .specs/security/REVIEW-e19s05.md
+  nfr:
+    status: accepted_with_scope_limits
+    report: .specs/verifications/NFR-e19s05.json
+  traceability:
+    status: waived_by_user
+    note: Story-tag and matrix checks were not run. The matrix-dependent blind-spot check and completeness critic were not run.
+  ci:
+    status: not_applicable
+    note: No open PR for this work at verification time.
+  wiki_lint:
+    status: not_applicable
+    note: No skills-wiki or conventions-wiki bundle exists in this workspace.

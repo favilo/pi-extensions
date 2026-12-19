@@ -29,4 +29,6 @@ note: >-
   WSJF = (business value 8 + time criticality 5 + risk reduction 8) / job size 10 = 2.1.
   Major UX/concurrency redesign building on completed e06. Removes the temporary
   single-active-child constraint and replaces the child display with a navigable
-  pane/tab UI. Outline from .specs/LATER.md; plan-work details deferred.
+  pane/tab UI. Revisit the TypeScript subagent launch and parent/child
+  authorization retained by e19s09 alongside the approval-routing redesign.
+  Outline from .specs/LATER.md; plan-work details deferred.

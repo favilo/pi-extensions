@@ -117,7 +117,7 @@ exports.parse = (request) => ({ version: 1, operation: "parse", ok: true, nonce:
 
 test("bundled package loads the WebAssembly core", (t) => {
   const artifact = new URL(
-    "./native/generated/index.wasm32-wasi.wasm",
+    "../../native/generated/index.wasm32-wasi.wasm",
     import.meta.url,
   );
   if (!existsSync(artifact)) {

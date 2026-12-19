@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
+import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 
-test("Rust annotates the matching result with session steering once", async () => {
-  const native = createRequire(import.meta.url)("./native/generated/index.js");
+test("Rust annotates the matching result once without calling a legacy result callback", async () => {
+  const native = createRequire(import.meta.url)(
+    "../../native/generated/index.js",
+  );
   const handlers = new Map<
     string,
     (event: unknown, context: unknown) => unknown
@@ -37,21 +40,22 @@ test("Rust annotates the matching result with session steering once", async () =
       registerEntryRenderer() {},
     },
     bridge,
+    NATIVE_NODE_HOST,
   );
-  assert.deepEqual(
+  assert.equal(
     await handlers.get("tool_result")!(
       { toolCallId: "legacy", content: [] },
       {},
     ),
-    { content: [{ type: "text", text: "legacy annotation" }] },
+    undefined,
+    "unsteered results must not be rewritten by the old callback",
   );
-  cleaned.length = 0;
   assert.equal(bridge.recordSteering("first", "review this"), true);
   const result = await handlers.get("tool_result")!(
     { toolCallId: "first", content: [] },
     {},
   );
-  assert.deepEqual(cleaned, ["first"]);
+  assert.deepEqual(cleaned, [], "Rust must not call the old result callback");
   assert.deepEqual(result, {
     content: [
       {

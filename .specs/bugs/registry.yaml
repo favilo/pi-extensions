@@ -57,3 +57,38 @@ bugs:
     summary: Subagent launches report selected child model unavailable with account-switcher selections
     file: .specs/bugs/BUG-2026-11-20T101309-child-model-unavailable.md
     status: open
+  - bug_id: BUG-2026-11-30T111645
+    date: '2026-11-30'
+    severity: low
+    priority: medium
+    scope: workspace-launcher
+    summary: Workspace Pi cannot resolve relative package sources from the temporary agent directory
+    file: .specs/bugs/BUG-2026-11-30T111645-workspace-package-paths.md
+    status: fixed
+  - bug_id: BUG-2026-12-08-background-bash-cancellation
+    date: '2026-12-08'
+    severity: medium
+    priority: medium
+    scope: background-bash-lifecycle
+    summary: POSIX process-tree cancellation test intermittently observes a surviving grandchild
+    what_happened: The lifecycle suite observed the grandchild's marker file after cancellation on two runs of npm test; both retries passed.
+    what_expected: The process tree stops on cancellation and does not write the marker.
+    steps_to_reproduce:
+      - On macOS run npm test and inspect the cancellation terminates the entire process tree case in extensions/background-bash/lifecycle.test.ts.
+      - Compare isolated and full-suite runs to determine whether the spawn/cancel timing is relevant.
+    root_cause: Not yet confirmed. The test already documents prior intermittent failures.
+    status: open
+  - bug_id: BUG-2026-12-10-permission-steering-preflight-timeout
+    date: '2026-12-10'
+    severity: medium
+    priority: medium
+    scope: tool-permissions-test-runtime
+    summary: Default-concurrency preflight can stall after permission steering tests time out
+    what_happened: Repeated default `npm run check` runs reported five-second editor and rule-shortcut test timeouts and did not exit before the outer timeout. The focused steering and registration tests passed, and the full preflight passed with four test workers. A later standard `npm run check` retry passed.
+    what_expected: The default preflight completes and the steering tests settle their prompts and editors.
+    steps_to_reproduce:
+      - Run `npm run check` on macOS at default test concurrency.
+      - Inspect `extensions/tool-permissions/steering-context.test.ts` results after the external editor launches.
+      - Compare with `npx tsx --test --test-concurrency=4 extensions/*/*.test.ts scripts/*.test.ts`.
+    root_cause: Not confirmed. This was observed during native read migration; the focused steering tests passed with the same WASM build.
+    status: open

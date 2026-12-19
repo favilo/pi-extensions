@@ -144,7 +144,7 @@ test("bundled native permission orchestration matches TypeScript key mapping and
     | undefined;
   try {
     evaluate = (
-      createRequire(import.meta.url)("./native/generated/index.js") as {
+      createRequire(import.meta.url)("../../native/generated/index.js") as {
         evaluatePermissionOrchestration?: typeof evaluate;
       }
     ).evaluatePermissionOrchestration;

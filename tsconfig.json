@@ -12,5 +12,9 @@
       "pi-extensions/*": ["./*"]
     }
   },
-  "include": ["extensions/**/*.ts", "examples/**/*.ts"]
+  "include": [
+    "extensions/**/*.ts",
+    "examples/**/*.ts",
+    "scripts/permissions-tui-fixture.ts"
+  ]
 }

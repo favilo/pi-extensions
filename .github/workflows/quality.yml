@@ -45,6 +45,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          check_together: 'yes'
 
   python:
     runs-on: ubuntu-latest

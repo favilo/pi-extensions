@@ -10,6 +10,13 @@ Complete migration of the relevant authorization/result and interactive state ow
 **Before:** a Rust shutdown guard delegates product cleanup to TypeScript.
 **After:** Rust clears its session-owned authorization, steering, preview and prompt state, and performs equivalent startup notifications and audit.
 
+## Lifecycle host boundary
+`ScopedPi` remains limited to Pi session, UI, command, and callback APIs. `pi_api::NodeHost` is the minimal typed layer through which the WASI runtime interacts with the host OS.
+
+`NodeHost` supplies only generic platform operations such as reading a named environment value, creating a private temporary directory, and safely reading files. Rust owns lifecycle policy: it interprets YOLO values, derives the debug log path, records lifecycle audit data, and formats notices. Missing required `NodeHost` operations are registration errors that Pi surfaces; they must not silently disable lifecycle behavior.
+
+Do not add lifecycle-specific TypeScript decisions such as `isYoloModeEnabled` or `subagentDebugPath`.
+
 ## Acceptance criteria
 - Startup preserves YOLO notification and audit and debug-log notification where applicable.
 - Shutdown clears all migrated state, aborts session prompt presentations, closes the prompt queue and denies late confirmations.

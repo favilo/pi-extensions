@@ -74,7 +74,7 @@ Run `/permissions` or `/permissions user` in Pi to edit the user rules. Run `/pe
 
 The `tool-permissions` bundled native Rust core is required. The extension loads the `wasm32-wasip1-threads` module and does not load a platform `.node` library. There is no TypeScript permission fallback: if the WASM artifact is missing, invalid, or disabled (`PI_TOOL_PERMISSIONS_NATIVE_DISABLE=1`), Pi exits with a fatal error that includes rebuild instructions.
 
-For local development, rebuild the bundled WebAssembly artifact after Rust changes. The build compiles tree-sitter with the wasi-sdk `wasm32-wasip1-threads` compiler and needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) at `WASI_SDK_PATH` or `~/.local/wasi-sdk`. Output goes to `extensions/tool-permissions/native/generated/`, which is ignored.
+For local development, rebuild the bundled WebAssembly artifact after Rust changes. The build compiles tree-sitter with the wasi-sdk `wasm32-wasip1-threads` compiler and needs [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) at `WASI_SDK_PATH` or `~/.local/wasi-sdk`. Output goes to `native/generated/`, which is ignored.
 
 ```bash
 npm run build:native
@@ -84,7 +84,7 @@ npm run build:clean
 Before publishing or testing packaged installs, confirm the native package includes its generated JavaScript entrypoint, type declarations, and WebAssembly artifact:
 
 ```bash
-npm pack --dry-run ./extensions/tool-permissions/native
+npm pack --dry-run ./native
 ```
 
 The native package owns permission decisions at runtime. Host callbacks still render prompts and execute tools through Pi APIs after WASM authorizes them.

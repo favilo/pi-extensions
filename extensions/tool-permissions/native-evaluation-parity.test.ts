@@ -9,7 +9,7 @@ test("native policy evaluation matches TypeScript decisions", (t) => {
     ((request: unknown) => { ok: boolean; decision: string }) | undefined;
   try {
     evaluate = (
-      createRequire(import.meta.url)("./native/generated/index.js") as {
+      createRequire(import.meta.url)("../../native/generated/index.js") as {
         evaluatePolicy?: typeof evaluate;
       }
     ).evaluatePolicy;

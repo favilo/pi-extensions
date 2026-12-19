@@ -101,12 +101,21 @@ for ((i = 0; i < package_count; i++)); do
     if [[ "$replaced" -eq 1 ]]; then
       continue
     fi
-    if [[ "$kind" == "string" ]]; then
-      entry=$(jq -nc --arg source "$workspace" '$source')
-    else
-      entry=$(jq -c --arg source "$workspace" '.source = $source' <<<"$entry")
-    fi
+    source_path=$workspace
     replaced=1
+  else
+    # Match a literal home prefix; Pi expands the original path later.
+    # shellcheck disable=SC2088
+    case "$raw" in
+      /* | '~' | '~/'*) source_path=$raw ;;
+      # Pi resolves relative package paths against PI_CODING_AGENT_DIR.
+      *) source_path=$resolved ;;
+    esac
+  fi
+  if [[ "$kind" == "string" ]]; then
+    entry=$(jq -nc --arg source "$source_path" '$source')
+  else
+    entry=$(jq -c --arg source "$source_path" '.source = $source' <<<"$entry")
   fi
   new_packages=$(jq -c --argjson entry "$entry" '. + [$entry]' <<<"$new_packages")
 done
@@ -120,6 +129,8 @@ jq --argjson packages "$new_packages" '.packages = $packages' "$agent_dir/settin
 mv "$tmp_settings" "$overlay/settings.json"
 
 if [[ "${PI_EXTENSIONS_PREPARE_ONLY:-}" == 1 ]]; then
+  # The caller now owns the overlay lifetime.
+  trap - EXIT
   printf '%s\n' "$overlay"
   exit 0
 fi

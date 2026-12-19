@@ -8,7 +8,7 @@ test("native TOML policy parsing matches the TypeScript policy shape", (t) => {
   let parsePolicy: ((request: unknown) => unknown) | undefined;
   try {
     parsePolicy = (
-      createRequire(import.meta.url)("./native/generated/index.js") as {
+      createRequire(import.meta.url)("../../native/generated/index.js") as {
         parsePolicy?: typeof parsePolicy;
       }
     ).parsePolicy;
@@ -33,7 +33,7 @@ test("native TOML policy parsing handles array-of-table rule formatting", (t) =>
   let parsePolicy: ((request: unknown) => unknown) | undefined;
   try {
     parsePolicy = (
-      createRequire(import.meta.url)("./native/generated/index.js") as {
+      createRequire(import.meta.url)("../../native/generated/index.js") as {
         parsePolicy?: typeof parsePolicy;
       }
     ).parsePolicy;

@@ -98,5 +98,5 @@ references:
   - .specs/epics/archive/e18-wasm-only-tool-permissions/e18s06-remove-typescript-fallback.md
   - .specs/security/epics/e18/THREAT_MODEL.md
   - extensions/tool-permissions/index.ts
-  - extensions/tool-permissions/native/crates/tool-permissions-native/src/registration.rs
-  - extensions/tool-permissions/native/crates/pi-api/src/lib.rs
+  - native/crates/tool-permissions-native/src/registration.rs
+  - native/crates/pi-api/src/lib.rs

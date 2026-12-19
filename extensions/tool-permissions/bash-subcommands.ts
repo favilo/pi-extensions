@@ -1,9 +1,6 @@
 import { parseBashCommand, type ParsedSubcommand } from "./bash-parser.ts";
 import { parseWithNativeFallback } from "./native-parser-loader.ts";
-import {
-  resolveToolPermissionDecision,
-  saveToolPermissionRule,
-} from "./index.ts";
+import { resolveToolPermissionDecision } from "./index.ts";
 
 export type SubcommandDecisionResult = {
   decision: "allow" | "deny" | "ask";
@@ -164,30 +161,4 @@ export function evaluateBashSubcommands(
     subcommands,
     source: finalSource,
   };
-}
-
-/**
- * Saves allow rules for individual subcommands to permissions.toml.
- */
-export function saveSubcommandAllowRules(
-  targetPath: string,
-  subcommands: string[],
-  scope: "user" | "project" = "user",
-): boolean {
-  if (!subcommands.length) return false;
-  try {
-    for (const sub of subcommands) {
-      const pattern = `^${sub.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
-      const saved = saveToolPermissionRule({
-        destination: targetPath,
-        scope,
-        tool: "bash",
-        rule: { command: pattern },
-      });
-      if (!saved) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }

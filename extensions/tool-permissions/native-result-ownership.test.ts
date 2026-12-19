@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { NATIVE_CONTRACT_VERSION } from "./native-contract.ts";
+import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
 
 test("tool results without steering are handled without a TypeScript result callback", async () => {
-  const native = createRequire(import.meta.url)("./native/generated/index.js");
+  const native = createRequire(import.meta.url)(
+    "../../native/generated/index.js",
+  );
   const handlers = new Map<
     string,
     (event: unknown, context: unknown) => unknown
@@ -24,6 +27,7 @@ test("tool results without steering are handled without a TypeScript result call
       registerEntryRenderer() {},
     },
     { authorizeToolCall: () => undefined },
+    NATIVE_NODE_HOST,
   );
   assert.ok(
     handlers.has("tool_result"),

@@ -1,0 +1,196 @@
+story_id: e19s09
+title: Refactor TypeScript callbacks into minimal NodeHost capabilities
+status: todo
+bcps: 5
+spec: e19s09-minimize-typescript-host-bridges.md
+depends_on:
+  - e19s08
+tasks:
+  - id: 1
+    description: Inventory remaining production bridge callbacks and add classification and parity contracts.
+    verify: npm test -- extensions/tool-permissions
+    risk: P0
+    security: high
+    status: passing
+  - id: 2
+    description: Move generic host OS operations into strict typed pi_api::NodeHost capabilities while retaining Rust policy ownership.
+    verify: npm test -- extensions/tool-permissions
+    risk: P0
+    security: high
+    status: todo
+    evidence: >-
+      Partial. Rust owns audit storage, path-trust filesystem calls, rule persistence,
+      permissions editor target policy, subagent export decisions, and read path
+      resolution, configured, and path-trust denials. Headless scoped and path
+      diagnostics block before configured or implicit allows (5480c580).
+      Rust also owns explicit, implicit, and YOLO read allows and ordinary headless
+      external denial (2f8c8a45), plus recognized interactive diagnostics and
+      external read review routing (b3adb91b). Rust handles ECMAScript-only read
+      patterns and POSIX root containment (f2f466dc, e8d1fbe1). Mixed-field
+      rules stay native when the Rust precheck has the same outcome in any
+      field order. Ordinary grep, find, and ls calls share the native read
+      policy and retain their own review and audit labels. Canonical drive paths
+      outside trusted project scope use the host relative-path operation.
+      Confirm-only contexts with a session identity use the native queue even
+      without an RPC mode label. Unresolved TOML, genuinely order-dependent
+      rules, and contexts without the required UI or session data still delegate.
+      Windows-specific parity work is user-deferred; its fallback remains.
+      Ordinary writes now resolve their target and evaluate complete arguments
+      in Rust, including configured denies before YOLO. Rust prepares ordinary
+      write reviews with Pi's diff formatter. Active write, edit, and Bash
+      previews use one expanded tool card when the companion renderer is loaded.
+      Ordinary edits use the same native write policy and review route after a
+      read-only Pi edit dry run. Invalid edits block before configured allows
+      or YOLO. Unsupported policy or presentation cases still delegate.
+      Rust settles main-session Bash raw and subcommand denies, allows for
+      fully parsed and allowed commands, and headless approval-required denials.
+      Rust prepares and settles ordinary TUI and RPC Bash reviews and recognized
+      policy diagnostics. Unresolved compatibility and unsupported review contexts
+      still delegate. Subagent
+      launch and parent/child authorization stay in TypeScript until e24;
+      native lookup and result export stay in Rust. Direct custom-tool policy,
+      warnings, and reviews run in Rust using Pi's live registry. Registered
+      tools with addressable fields support edited user rules; no broad quick
+      save is offered. Rust sends tagged requests to the shared presenter.
+  - id: 3
+    description: Remove superseded policy-bearing TypeScript bridge callbacks after parity verification.
+    verify: npm run check
+    risk: P0
+    security: high
+    status: todo
+    evidence: >-
+      Partial. Migrated export and read preparation and settlement; the temporary
+      shared TUI presenter and compatibility authorization, steering, and preview
+      callbacks remain. Rust now routes the subagent paths deferred to e24 to a
+      dedicated callback, with no compatibility fallback if it is missing. Isolated
+      RED a56df16e and the bundled regression verify route separation and blocking.
+      Formatting, strict Clippy, the native build, npm run check, the permissions
+      suite (494 passed, 1 skipped), and the lifecycle TUI smoke passed. Confirm-only
+      TUI reviews now use Rust's confirmation queue even with a presenter registered
+      (RED 35535205). The bundled rich-review test, strict Clippy, npm run check,
+      permissions suite (494 passed, 1 skipped), and lifecycle TUI smoke still pass.
+      Rust also binds rich-review approval steering to the matching result after
+      settlement (RED e4a738e3); denials do not leave result state. Bundled steering
+      tests, strict Clippy, npm run check, permissions regressions (495 passed,
+      1 skipped), and both Pi TUI smokes passed. Rust now queues policy warnings
+      with a session identity and cancels waiting warnings without presenting
+      them (RED b2f582f9). Bundled queue tests, strict Clippy, npm run check,
+      permissions regressions (496 passed, 1 skipped), and both Pi TUI smokes
+      passed. Path, Bash, and custom reviews with a session identity now share
+      Rust-owned activation and cancellation (RED 20f35bfd). Bundled routing
+      tests, strict Clippy, npm run check, permissions regressions (499 passed,
+      1 skipped), and both live Pi TUI smokes passed. Registered rich reviews now
+      receive a Rust-owned interaction and a bound preview registration (RED
+      f7bca7ee). Strict Clippy, npm run check, permission regressions (500 passed,
+      1 skipped), and both live Pi TUI smokes passed. Rust also closes the
+      interaction after native queue settlement, even if an aborted presenter
+      does not finish (RED 29f777f3). Seven bundled review tests, strict Clippy,
+      npm run check:ci, the full suite (46 Rust and 501 TypeScript passed,
+      1 skipped), and both live Pi TUI smokes passed. Registered Bash subcommand
+      saves now use the native review's cwd and command list instead of data from
+      the presenter (RED 7573c955). Bundled tests, strict Clippy, npm run check:ci,
+      the full suite (46 Rust and 502 TypeScript passed, 1 skipped), and both
+      live Pi TUI smokes passed. Registered quick saves use the exact native
+      rule, and custom saves require a nonempty edited rule with no placeholders
+      (RED abc4d6ed). Three bundled save contracts, strict Clippy, npm run check:ci,
+      the full suite (46 Rust and 504 TypeScript passed, 1 skipped), and both
+      live Pi TUI smokes passed. Activated reviews now require a successful
+      native current-review save for a saved approval, and audit the rule and
+      scope from that write (RED f04cb229). Bash subcommand saves remain
+      future-only, and reviews without session identity retain compatibility.
+      The bundled registration suite (111 passed), npm run check:ci, the full
+      suite (46 Rust and 504 TypeScript passed, 1 skipped), and both installed-Pi
+      smokes passed. The activated TypeScript presenter now returns only the
+      decision and optional steering; reviews without session identity retain
+      the legacy response (RED 3039caf8). The bundled save contract,
+      npm run check:ci, the full suite, and both installed-Pi smokes passed.
+      Rust now closes the interaction and forwards custom UI completion once;
+      TypeScript no longer claims settlement (RED 2714bf1b). CI checks, the
+      full suite (46 Rust and 505 TypeScript passed, 1 skipped), and lifecycle
+      smoke passed. The preview smoke passed on rerun after a background
+      completion event opened a second fixture prompt on the first attempt.
+      Rust now binds cancellation to the same custom-prompt completion and
+      releases the Pi abort subscription when it settles (RED 7da1ba79).
+      Custom cancellation, queued reviews, and confirmations share one typed
+      argument-binding helper. CI checks, the full suite (46 Rust and 506
+      TypeScript passed, 1 skipped), and both installed-Pi smokes passed.
+      Activated allow-once and deny keys now complete in Rust, including
+      steering validation, without dispatching these actions to TypeScript
+      (RED be5eb63f). Rule-save actions and compatibility dispatch are unchanged.
+      CI checks, the full suite (46 Rust and 507 TypeScript passed, 1 skipped),
+      and both installed-Pi smokes passed. Rust now also resolves activated quick
+      and steered saves, future-only subcommand saves, and rule-editor scope
+      into typed operations (RED 8ffdc870). TypeScript retains Pi notifications,
+      editor launch, and compatibility dispatch. CI checks, the full suite
+      (46 Rust and 508 TypeScript passed, 1 skipped), and both installed-Pi
+      smokes passed. Activated quick and steered saves now complete in Rust only
+      after the key action produces a fresh save receipt in the selected scope
+      (RED 6c392c09). TypeScript invokes persistence and displays notifications;
+      it no longer constructs approval for these keys. CI checks, the full
+      suite, the lifecycle smoke, and two preview smoke runs passed after fixing
+      the fixture to ignore background completion messages as new tool requests.
+      Activated quick, steered, and subcommand saves now write directly through
+      Rust's typed NodeHost and ProjectConfig capabilities rather than calling
+      back into TypeScript for persistence (RED 75895f52). TypeScript reports
+      the result and still owns the edited-rule UI flow. CI checks, the full
+      suite (46 Rust and 509 TypeScript passed, 1 skipped), and both installed-Pi
+      smokes passed. For activated edits, TypeScript now returns edited JSON
+      from Pi's external editor; Rust owns validation, scoped persistence,
+      editor-state cleanup, and approval. The bundled contract (RED 88fa7173)
+      also verifies that a late editor return after cancellation cannot write.
+      CI checks and the full suite (46 Rust and 510 TypeScript passed, 1 skipped)
+      passed. The lifecycle smoke passed, and the preview smoke passed on rerun
+      after Pi left the final fixture command in its input editor.
+      Activated editor buffers are now drafted, written, read, parsed, and
+      removed in Rust (RED f6e62c07). The Pi adapter receives a path and returns
+      an editor exit result; it does not return edited JSON. Rule templates
+      include commented examples, with matcher coverage for parent-folder
+      boundaries. CI checks, the full suite (47 Rust and 510 TypeScript passed,
+      1 skipped), and both installed-Pi smokes passed. Activated input no
+      longer receives the generic TypeScript action dispatcher; redraw and
+      editor input use dedicated Pi callbacks (RED 1e6d0968). Rust now gates
+      activated save and edit shortcuts using the bound rule capabilities
+      (RED 5be287c2). The same capabilities now supply the visible shortcuts
+      and the bound subcommand list (RED 1d56c08a); legacy prompts still take
+      their rendering metadata from TypeScript. Registered reviews now select
+      pinned, inline, transcript, or prompt-only placement in Rust (RED
+      604dc395). Pi applies the card operation and supplies a restoration
+      callback. Rust calls it once on queue settlement, even if the presenter
+      never resolves after cancellation (RED ddfa31fb). Legacy selection and
+      cleanup are unchanged. The activated presenter now skips legacy rule
+      construction and calls Pi's theme directly through pi_api::ThemeText
+      (RED 82bbfa3c). Native registration no longer requires the compatibility
+      authorizer; unsupported calls block when it is absent (RED be438341).
+      Production still supplies it for known parity cases. Rust now opens and
+      toggles activated inline tool cards through Pi's typed expansion API
+      (REDs dd7229a5 and 69c25a17). Rust now settles registered custom-tool
+      calls with JSON scalar or null input without the TypeScript authorizer:
+      field rules do not match and empty deny rules still match (RED 53e55193).
+      Strict Clippy, CI checks, the full suite (47 Rust and 513 TypeScript passed,
+      1 skipped), six bundled compatibility regressions, and the installed Pi
+      lifecycle, preview, and queued Bash smokes passed. The smokes use Ctrl+Y
+      for both chat submission and permission approval. A reached mixed-field
+      rule no longer delegates if a catch-all deny guarantees the decision
+      (export RED c06d5f00). Genuinely order-dependent policies still delegate.
+      Strict Clippy, CI checks, the full suite (47 Rust and 514 TypeScript passed,
+      1 skipped), eight bundled compatibility regressions, and all three Pi
+      smokes passed. Rust also settles a path-specific deny if checking the
+      ambiguous fields in either order leads to a deny (export RED 5835c7a7).
+      A disagreement between Rust and ECMAScript, or agreement without a deny,
+      keeps the existing fallback. Strict Clippy, CI checks, the full suite
+      (47 Rust and 516 TypeScript passed, 1 skipped), ten bundled compatibility
+      regressions, and all three Pi smokes passed. The queued-edit smoke and
+      per-tool rendering audit are deferred
+      in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
+      Story traceability and story-tag coverage were skipped by user-directed
+      waiver. Do not mark passing until the remaining non-deferred routes pass
+      parity verification.
+  - id: 4
+    description: Create GLOSSARY.md with the permission review vocabulary.
+    verify: test -f GLOSSARY.md
+    risk: P2
+    security: low
+    status: passing
+    evidence: >-
+      [GLOSSARY.md](../../../GLOSSARY.md) defines tool call card, active review,
+      and approval prompt. Implementation choices remain in the story.

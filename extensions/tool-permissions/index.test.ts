@@ -1,4 +1,5 @@
 import "../test-support/forbid-fetch.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -18,7 +19,6 @@ import { stringify as stringifyToml } from "smol-toml";
 import toolPermissionPolicy, {
   logSubagentDebug,
   requiresSubagentRuntimeApproval,
-  resolvePermissionEditorTarget,
   resolveToolPermissionDecision,
 } from "./index.ts";
 import { setNativePackagePathForTests } from "./native-package.ts";
@@ -36,13 +36,17 @@ exports.probe = (request) => ({ version: 1, operation: request.operation, ok: tr
 exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   pi.on("session_start", (event, ctx) => {
     if (ctx.hasUI) ctx.ui.notify("Rust native registration active.", "info");
-    return bridge.handleSessionStart(event, ctx);
   });
-  pi.on("tool_call", (event, ctx) => bridge.authorizeToolCall(event, ctx));
-  pi.on("tool_result", (event, ctx) => bridge.handleToolResult(event, ctx));
-  pi.on("session_shutdown", (event, ctx) => bridge.handleSessionShutdown(event, ctx));
-  pi.registerCommand("permissions", { description: "Edit user or local tool permissions", handler: (args, ctx) => bridge.handlePermissionsCommand(args, ctx) });
-  pi.registerEntryRenderer("permission-preview", bridge.renderPermissionPreview);
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return bridge.authorizeSubagentCall(event, ctx);
+    }
+    return bridge.authorizeToolCall(event, ctx);
+  });
+  pi.on("tool_result", () => undefined);
+  pi.on("session_shutdown", () => undefined);
+  pi.registerCommand("permissions", { description: "Edit user or local tool permissions", handler: () => {} });
+  pi.registerEntryRenderer("permission-preview", () => undefined);
   return { version: 1, operation: "register_callbacks", ok: true, nonce: request.nonce, registrations: ["session_start", "tool_call", "tool_result", "session_shutdown", "command:permissions", "entry_renderer:permission-preview"] };
 };
 `,
@@ -134,18 +138,6 @@ exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
       { sessionId: "native-session" },
     );
     assert.equal(shutdownResult, undefined);
-    await commandCalls[0]?.options.handler("bad extra args", {
-      cwd: "/tmp",
-      ui: {
-        notify(message: string, level: string) {
-          notices.push({ message, level });
-        },
-      },
-    });
-    assert.deepEqual(notices.at(-1), {
-      message: "Usage: /permissions [user|local]",
-      level: "error",
-    });
   } finally {
     restoreNativePackagePath();
     if (previousPackage === undefined)
@@ -173,9 +165,12 @@ exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   }
   pi.on("tool_call", (event, ctx) => {
     if (ctx.mode === "child") return undefined;
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return bridge.authorizeSubagentCall(event, ctx);
+    }
     return bridge.authorizeToolCall(event, ctx);
   });
-  pi.on("tool_result", (event, ctx) => bridge.handleToolResult(event, ctx));
+  pi.on("tool_result", () => undefined);
   return { version: 1, operation: "register_callbacks", ok: true, nonce: request.nonce, registrations: ["tool_call", "tool_result"] };
 };
 `,
@@ -202,7 +197,11 @@ exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
     assert.equal(handlers.get("tool_result")?.length, 1);
     assert.equal(
       await handlers.get("tool_call")?.[0]?.(
-        { toolName: "subagent-tool-request", toolCallId: "child-call", input: {} },
+        {
+          toolName: "subagent-tool-request",
+          toolCallId: "child-call",
+          input: {},
+        },
         { mode: "child", cwd: "/tmp", hasUI: false, ui: {} },
       ),
       undefined,
@@ -232,9 +231,13 @@ exports.probe = (request) => ({ version: 1, operation: request.operation, ok: tr
 exports.registerToolPermissionsCallbacks = (request, pi, bridge) => {
   pi.on("session_start", (event, ctx) => {
     if (ctx.hasUI) ctx.ui.notify("WASM tool-permissions active.", "info");
-    return bridge.handleSessionStart(event, ctx);
   });
-  pi.on("tool_call", (event, ctx) => bridge.authorizeToolCall(event, ctx));
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName === "subagent" || event.toolName === "subagent-tool-request") {
+      return bridge.authorizeSubagentCall(event, ctx);
+    }
+    return bridge.authorizeToolCall(event, ctx);
+  });
   return {
     version: 1,
     operation: "register_callbacks",
@@ -475,6 +478,15 @@ test("announces the debug log location only to interactive sessions", async () =
       {
         hasUI: true,
         ui: {
+          confirm() {
+            return Promise.resolve(false);
+          },
+          custom() {
+            return Promise.resolve(undefined);
+          },
+          getEditorComponent() {
+            return undefined;
+          },
           notify: (message: string, level: string) =>
             notices.push({ message, level }),
         },
@@ -490,7 +502,20 @@ test("announces the debug log location only to interactive sessions", async () =
     );
     assert.ok(debugPath);
     assert.equal(existsSync(dirname(debugPath)), true);
-    rmSync(dirname(debugPath), { recursive: true, force: true });
+    try {
+      if (process.platform !== "win32") {
+        assert.equal(statSync(dirname(debugPath)).mode & 0o077, 0);
+      }
+      logSubagentDebug("announced-destination-test", {
+        childId: "debug-fixture",
+      });
+      assert.match(
+        readFileSync(debugPath, "utf8"),
+        /announced-destination-test/,
+      );
+    } finally {
+      rmSync(dirname(debugPath), { recursive: true, force: true });
+    }
   } finally {
     if (previousDebug === undefined) delete process.env.PI_SUBAGENT_DEBUG;
     else process.env.PI_SUBAGENT_DEBUG = previousDebug;
@@ -498,73 +523,6 @@ test("announces the debug log location only to interactive sessions", async () =
       delete process.env.PI_TOOL_PERMISSIONS_NATIVE_DISABLE;
     else process.env.PI_TOOL_PERMISSIONS_NATIVE_DISABLE = previousNativeDisable;
   }
-});
-
-test("resolves bare and explicit user permission editor targets", () => {
-  const userPath = join(
-    mkdtempSync(join(tmpdir(), "pi-permissions-index-")),
-    "permissions.toml",
-  );
-  assert.deepEqual(
-    resolvePermissionEditorTarget(undefined, "/tmp/project", {
-      userPermissionsPath: userPath,
-    }),
-    {
-      scope: "user",
-      path: userPath,
-    },
-  );
-  assert.deepEqual(
-    resolvePermissionEditorTarget("user", "/tmp/project", {
-      userPermissionsPath: userPath,
-    }),
-    {
-      scope: "user",
-      path: userPath,
-    },
-  );
-});
-
-test("resolves an eligible local permission editor target", () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-permissions-index-"));
-  const cwd = join(root, "project");
-  mkdirSync(cwd);
-  const userPath = join(root, "user", "permissions.toml");
-  assert.deepEqual(
-    resolvePermissionEditorTarget("local", cwd, {
-      userPermissionsPath: userPath,
-      trustResolver: () => ({ path: root, decision: true }),
-    }),
-    {
-      scope: "local",
-      path: join(realpathSync(cwd), ".pi", "permissions.toml"),
-    },
-  );
-});
-
-test("refuses invalid and untrusted local permission editor targets", () => {
-  const userPath = join(
-    mkdtempSync(join(tmpdir(), "pi-permissions-index-")),
-    "permissions.toml",
-  );
-  assert.deepEqual(
-    resolvePermissionEditorTarget("user extra", "/tmp/project", {
-      userPermissionsPath: userPath,
-    }),
-    {
-      error: "Usage: /permissions [user|local]",
-    },
-  );
-  assert.deepEqual(
-    resolvePermissionEditorTarget("local", "/tmp/project", {
-      userPermissionsPath: userPath,
-      trustResolver: () => null,
-    }),
-    {
-      error:
-        "Local permissions cannot be edited because this directory is not trusted.",
-    },
-  );
 });
 
 test("configured custom tools allow non-interactive calls", async () => {
@@ -1261,7 +1219,8 @@ test("normally registered Pi MCP tools pass through the tool_call permission bou
   }
 });
 
-test("tool requests exceeding 1000 lines are automatically denied with instructions to break into smaller steps", async () => {
+test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
+  initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -1301,7 +1260,7 @@ test("tool requests exceeding 1000 lines are automatically denied with instructi
       { length: 1005 },
       (_, i) => `line ${i}`,
     ).join("\n");
-    let notifiedMessage = "";
+    let rendered = "";
     const result = await handlers.get("tool_call")!(
       { toolName: "write", input: { path: "huge.txt", content: hugeContent } },
       {
@@ -1310,24 +1269,38 @@ test("tool requests exceeding 1000 lines are automatically denied with instructi
         mode: "tui",
         sessionId: "huge-body-session",
         ui: {
-          notify(msg: string) {
-            notifiedMessage = msg;
-          },
-          custom() {
-            throw new Error(
-              "Should not show UI prompt for >1000 lines request",
-            );
+          custom<T>(
+            factory: (
+              tui: { requestRender(): void },
+              theme: unknown,
+              keybindings: unknown,
+              done: (value: T) => void,
+            ) => {
+              render(width: number): string[];
+              handleInput(input: string): void;
+            },
+          ) {
+            return new Promise<T>((resolve) => {
+              const component = factory(
+                { requestRender() {} },
+                {
+                  fg: (_style: string, text: string) => text,
+                  bold: (text: string) => text,
+                },
+                {},
+                resolve,
+              );
+              rendered = component.render(120).join("\n");
+              queueMicrotask(() => component.handleInput("\x04"));
+            });
           },
         },
       },
     );
 
-    assert.equal(
-      result && typeof result === "object" && "block" in result,
-      true,
-    );
-    assert.match((result as any).reason, /exceeding the 1000 line limit/i);
-    assert.match(notifiedMessage, /exceeded 1000 lines/i);
+    assert.deepEqual(result, { block: true, reason: "User denied write." });
+    assert.match(rendered, /line 1004/);
+    assert.doesNotMatch(rendered, /truncated|more lines/);
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

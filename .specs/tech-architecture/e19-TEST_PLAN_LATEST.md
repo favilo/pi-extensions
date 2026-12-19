@@ -18,7 +18,7 @@ This initial plan covers **e19s02 only**. Add scenarios and NFRs for later e19 s
 | Dimension | Gate | Evidence command |
 | --- | --- | --- |
 | Performance / liveness | Existing asynchronous queue tests with explicit 5-second timeouts finish within those limits; host disposal test finishes within 15 seconds. These are deadlock bounds, **not latency or throughput targets**. | `npm run build:native && npx tsx --test extensions/tool-permissions/native-prompt-queue.test.ts` |
-| Reliability | All focused queue tests pass, including fail-closed cancellation, queue advancement, teardown, and stale-result isolation; Rust prompt queue tests pass. | Focused command above; `cargo test --manifest-path extensions/tool-permissions/native/Cargo.toml -p tool-permissions-native prompt_queue` |
+| Reliability | All focused queue tests pass, including fail-closed cancellation, queue advancement, teardown, and stale-result isolation; Rust prompt queue tests pass. | Focused command above; `cargo test --manifest-path native/Cargo.toml -p tool-permissions-native prompt::queue` |
 | Operability | Runtime tracer settles via the generated loader and the full project quality gate exits successfully. | Focused command above; `npm run check` |
 
 These thresholds derive from existing tests rather than an approved product SLO. They do not establish real-world latency, throughput, production observability, or post-disposal settlement of promises owned by a destroyed environment. User acceptance of the verification script does not imply acceptance of a new performance SLO.

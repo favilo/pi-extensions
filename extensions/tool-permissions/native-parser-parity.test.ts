@@ -17,7 +17,7 @@ type NativeParser = (request: {
 function loadNativeParser(): NativeParser | undefined {
   try {
     const require = createRequire(import.meta.url);
-    const native = require("./native/generated/index.js") as {
+    const native = require("../../native/generated/index.js") as {
       parse?: NativeParser;
     };
     return native.parse;

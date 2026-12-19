@@ -113,6 +113,8 @@ export function registerBackgroundBash(
 
   registerPublishedTool(pi, {
     ...bash,
+    renderPendingPermission: (_args, _theme, _context, _preview, normal) =>
+      normal,
     parameters: withBackgroundParameter(bash.parameters),
     renderCall(args, theme, context) {
       const a = args as { background?: boolean; command?: string };
@@ -123,6 +125,7 @@ export function registerBackgroundBash(
             monitor: (args as { monitor?: boolean }).monitor,
           },
           theme,
+          context.expanded,
         );
       return bash.renderCall?.(args, theme, context) ?? new Text("", 0, 0);
     },

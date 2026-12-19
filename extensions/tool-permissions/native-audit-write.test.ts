@@ -1,10 +1,13 @@
 import "../test-support/forbid-fetch.ts";
 import assert from "node:assert/strict";
 import {
+  appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +20,52 @@ import {
   recordPermissionAudit,
 } from "./native-audit-write.ts";
 import { recordToolAudit, setPermissionAuditHomeForTests } from "./index.ts";
+import { NATIVE_NODE_HOST } from "./native-host-test-support.ts";
+import {
+  bundledNativePackagePath,
+  requireNativePackage,
+} from "./native-package.ts";
+
+test("WASM writes the audit record to the legacy path if the dated path is unavailable", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-wasm-audit-fallback-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, ".pi"), "not a directory");
+  const request = {
+    version: NATIVE_CONTRACT_VERSION,
+    operation: "audit_write" as const,
+    nonce: NATIVE_AUDIT_WRITE_NONCE,
+    homeDir: home,
+    now: "2026-07-31T12:00:00.000Z",
+    tool: "read",
+    decision: "allow_pattern",
+    cwd: home,
+  };
+  const native = requireNativePackage(bundledNativePackagePath()) as {
+    writeAudit(
+      input: typeof request,
+      host: unknown,
+    ): ReturnType<typeof recordPermissionAudit>;
+  };
+  // The old ABI accepts a callable but does not use its filesystem capabilities.
+  const host = Object.assign(() => true, {
+    ...NATIVE_NODE_HOST,
+    fileSystem: {
+      ...NATIVE_NODE_HOST.fileSystem,
+      mkdir: mkdirSync,
+      appendFile: appendFileSync,
+    },
+  });
+
+  const result = native.writeAudit(request, host);
+
+  assert.equal(result.records, 1);
+  const fallback = join(home, ".config", "pi", "audit.log");
+  assert.ok(existsSync(fallback), "a reported write must persist the record");
+  assert.equal(
+    JSON.parse(readFileSync(fallback, "utf8")).decision,
+    request.decision,
+  );
+});
 
 function assertCurrentAlias(directory: string, datedName: string): void {
   const linkPath = join(directory, "audit.log");
@@ -31,9 +80,9 @@ function assertCurrentAlias(directory: string, datedName: string): void {
   }
 }
 
-test("an allow decision appends one audit record with the current fields", () => {
+test("an allow decision appends one audit record under the UTC date", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-wasm-audit-"));
-  const now = "2026-07-31T12:00:00.000Z";
+  const now = "2026-08-01T01:00:00.000+02:00";
   const request = {
     version: NATIVE_CONTRACT_VERSION,
     operation: "audit_write" as const,

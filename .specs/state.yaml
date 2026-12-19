@@ -1,8 +1,8 @@
 active_flow: build_epic
 active_epic_id: e19
-active_story_id: e19s04
-active_story: e19s04
-active_story_title: Move tool authorization and result orchestration into Rust
+active_story_id: e19s08
+active_story: e19s08
+active_story_title: Move lifecycle behavior and shutdown cleanup into Rust
 active_bug_id: BUG-2026-11-20T101309
 bug_cycle:
   current_step: 1
@@ -11,9 +11,9 @@ bug_cycle:
 vcs:
   kind: jj
   workspace: e18s04-prompt-queue
-  last_completed_change: b6512463
+  last_completed_change: tkzpuwvo
   parent_bookmark: favilo/e19s02-async-prompt-lifecycle
-  workspace_change: wnwslmmx
+  workspace_change: rykxykpz
 planning:
   e16:
     status: completed
@@ -114,50 +114,36 @@ planning:
     constraints:
     - Do not modify the e06 repair flow or child-private bridge catalog.
 handoff:
-  last_step_completed: 'e19s04 complete: Rust owns direct tool callback registration,
-    malformed/late-call fail-closed guards, invocation-bound steering, and result annotation;
-    temporary policy/UI bridge remains explicitly sequenced to e19s05/e19s06.'
+  last_step_completed: e19s08 NodeHost TDD foundation is partially integrated; build
+    currently fails until strict NodeHost wiring is completed.
   open_decisions:
-  - Migrate interactive policy/UI ownership in e19s05, final lifecycle cleanup in
-    e19s08, and remove the remaining TypeScript bridge in e19s06.
+  - NodeHost is strict and generic for WASI-to-Node capabilities. Missing callbacks
+    must surface an error.
+  - ScopedPi remains Pi-specific; NodeHost owns Node/WASI gaps.
   required_reading:
-  - .specs/IMPACT-e19s04.md
-  - .specs/epics/e19-full-rust-pi-event-orchestration/e19s04-rust-lifecycle-and-tool-orchestration.md
-  - .specs/epics/e19-full-rust-pi-event-orchestration/e19s04-tasks.yaml
+  - native/crates/pi-api/src/node_host.rs
+  - native/crates/pi-api/src/lib.rs
+  - native/crates/tool-permissions-native/src/lifecycle_callbacks.rs
+  - native/crates/tool-permissions-native/src/registration.rs
+  - extensions/tool-permissions/native-registration-loader.ts
   - extensions/tool-permissions/index.ts
-  - extensions/tool-permissions/native/crates/tool-permissions-native/src/registration.rs
-  - extensions/tool-permissions/native/crates/pi-api/src/session_scope.rs
-  - extensions/tool-permissions/native/crates/tool-permissions-native/src/lifecycle_callbacks.rs
   - extensions/tool-permissions/native-registration.test.ts
-  - extensions/tool-permissions/native-prompt-queue.test.ts
+  - extensions/tool-permissions/index.test.ts
+  - .specs/epics/e19-full-rust-pi-event-orchestration/e19s09-minimize-typescript-host-bridges.md
+  - .specs/epics/e19-full-rust-pi-event-orchestration/e19s09-tasks.yaml
   next_skill: develop-tdd
-  latest_progress: >-
-    Interactive Pi smoke matrix passed: native registration was active; deny blocked an
-    unmatched write; allow-once wrote; steering was injected into the matching result and
-    followed; saved project rule auto-allowed a matching write; killing Pi with a pending
-    prompt failed closed; and a clean relaunch had no stale prompt or steering state.
-    Escape is not prompt cancellation; only abort/shutdown cancels. Rust owns callback
-    registration, validation, session guards, steering state, and result annotation;
-    TypeScript temporarily owns policy dispatch, preview cleanup, and prompt UI.
-    Story traceability is waived; no push performed.
-  replanning_update: >-
-    e19s04 is complete at its callback-orchestration scope. e19s05 owns interactive
-    policy/UI state, e19s08 owns final lifecycle cleanup, and e19s06 removes the
-    TypeScript bridge after both have parity.
-  context: >-
-    Begin e19s05 interactive permission surface migration. Do not remove RegistrationBridge
-    before e19s05/e19s08 migration is complete; e19s06 owns final bridge removal. Story
-    tracing is waived; no push performed.
-  session_handoff: >-
-    e19s04 scope was honestly respecified: Rust registration.rs owns pi.on(tool_call),
-    malformed-call validation, late/session-closed failure, Rust session-scoped steering,
-    and result annotation. The temporary TypeScript authorizeToolCall policy/UI host
-    capability is not an e19s04 blocker; e19s05 owns interactive migration, e19s08
-    lifecycle cleanup, and e19s06 final bridge removal. Interactive Pi UAT passed deny,
-    allow-once, steering result injection, saved-rule auto-allow, forced shutdown
-    fail-closed, and clean relaunch. Escape does not cancel a permission prompt; only
-    request/session abort or shutdown does. Historical audit wording was corrected.
-    scripts/pi-workspace.sh uses a per-run mktemp overlay. No push performed.
+  latest_progress: 'Uncommitted: pi-api NodeHost foundation, lifecycle uses NodeHost
+    for YOLO evaluation, registration requires a NodeHost source. Build failure at
+    registration.rs: NodeHost source was Option; corrected to return a typed error
+    when absent, but full wiring remains unbuilt.'
+  replanning_update: e19s08 owns final lifecycle cleanup; e19s06 owns final bridge
+    reduction after parity.
+  context: Preserve visible shortcuts, FIFO identity binding, invocation-bound steering,
+    and fail-closed cancellation. Escape is editor navigation, not cancellation. Story
+    traceability checks are waived by the user, not passed. No push performed.
+  session_handoff: 'Resume e19s08 strict NodeHost wiring first. e19s09 is planned
+    next: refactor all remaining TypeScript bridge callbacks into minimal typed NodeHost
+    or ScopedPi capabilities before e19s06 loader reduction.'
   blocker: ''
   implementation_update: 'e19s02 accepted: tests and independent security re-review
     passed; NFR accepted for existing liveness bounds, traceability waived by user.
@@ -222,18 +208,18 @@ metrics:
       total_seconds: 7741.0
       avg_seconds: 595.4615384615385
     verify-work:
-      calls: 5
-      total_seconds: 5191.0
-      avg_seconds: 1038.2
-      _start: '2026-11-20T20:52:26Z'
+      calls: 7
+      total_seconds: 14669.0
+      avg_seconds: 2095.5714285714284
     audit-code:
-      calls: 3
-      total_seconds: 3246.0
-      avg_seconds: 1082.0
+      calls: 4
+      total_seconds: 3285.0
+      avg_seconds: 821.25
     develop-tdd:
-      calls: 12
-      total_seconds: 666524.0
-      avg_seconds: 55543.666666666664
+      calls: 15
+      total_seconds: 756617.0
+      avg_seconds: 50441.13333333333
+      _start: '2026-12-07T19:30:36Z'
     plan-work:
       calls: 3
       total_seconds: 1580.0

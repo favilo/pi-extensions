@@ -27,7 +27,7 @@ test("documents native tool-permissions runtime build, packaging, and fallback b
     "utf8",
   );
   const nativePackage = readFileSync(
-    new URL("./native/package.json", import.meta.url),
+    new URL("../../native/package.json", import.meta.url),
     "utf8",
   );
 
@@ -36,10 +36,7 @@ test("documents native tool-permissions runtime build, packaging, and fallback b
   assert.match(readme, /Pi exits with a fatal error/);
   assert.match(readme, /PI_TOOL_PERMISSIONS_NATIVE_DISABLE=1/);
   assert.match(readme, /npm run build:native/);
-  assert.match(
-    readme,
-    /npm pack --dry-run \.\/extensions\/tool-permissions\/native/,
-  );
+  assert.match(readme, /npm pack --dry-run \.\/native/);
   assert.match(rootPackage, /"build:native"/);
   assert.match(
     readFileSync(
@@ -53,17 +50,4 @@ test("documents native tool-permissions runtime build, packaging, and fallback b
   assert.match(nativePackage, /"files"\s*:/);
   assert.match(nativePackage, /"generated\/"/);
   assert.match(nativePackage, /"generated\/index\.js"/);
-});
-
-test("documents both scoped save shortcuts in the prompt implementation", () => {
-  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  assert.match(source, /Ctrl\+A allow\+save project/);
-  assert.match(source, /Ctrl\+Shift\+A allow\+save user/);
-  assert.match(source, /matchesKey\(data, "ctrl\+shift\+a"\)/);
-  const shifted = source.indexOf('matchesKey(data, "ctrl+shift+a")');
-  const plain = source.indexOf('matchesKey(data, "ctrl+a")');
-  assert.ok(
-    shifted >= 0 && plain >= 0 && shifted < plain,
-    "shifted shortcut must be handled before plain Ctrl+A",
-  );
 });
