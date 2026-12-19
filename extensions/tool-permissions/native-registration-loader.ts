@@ -58,7 +58,7 @@ type NativeBashReview = {
   command: string;
   title: string;
   body: string;
-  inputJson: string;
+  inputJson?: string;
   suggestedPattern: string;
   subcommands: string[];
 };

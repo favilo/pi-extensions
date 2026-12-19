@@ -34,7 +34,7 @@ pub(crate) struct BashReview {
     pub command: String,
     pub title: String,
     pub body: String,
-    pub input_json: String,
+    pub input_json: Option<String>,
     pub suggested_pattern: String,
     pub subcommands: Vec<String>,
 }
@@ -59,7 +59,7 @@ impl BashReview {
             command,
             title: "Allow bash command?".into(),
             body,
-            input_json: input.to_string(),
+            input_json: Some(input.to_string()),
             subcommands,
         }))
     }

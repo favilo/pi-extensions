@@ -30,6 +30,17 @@ pub enum ReviewRequest {
     Custom { review: CustomReview },
 }
 impl ReviewRequest {
+    fn for_activated_presenter(mut self) -> Self {
+        // Only the legacy presenter passes raw arguments back to its queue.
+        match &mut self {
+            Self::Destination { review } => review.input_json = None,
+            Self::Bash { review } => review.input_json = None,
+            Self::Custom { review } => review.input_json = None,
+            Self::PolicyWarning { .. } => {}
+        }
+        self
+    }
+
     fn interaction(&self) -> PromptInteraction {
         let (cwd, rule) = match self {
             Self::Destination { review } => (
@@ -249,7 +260,12 @@ impl TuiPresenter {
                         )?;
                         bind_arguments(
                             &present,
-                            FnArgs::from(((), review, context.to_unknown(), activation)),
+                            FnArgs::from((
+                                (),
+                                review.for_activated_presenter(),
+                                context.to_unknown(),
+                                activation,
+                            )),
                         )?
                         .create_ref()
                     },

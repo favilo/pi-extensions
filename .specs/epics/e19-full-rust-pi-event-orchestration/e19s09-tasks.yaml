@@ -179,8 +179,14 @@ tasks:
       A disagreement between Rust and ECMAScript, or agreement without a deny,
       keeps the existing fallback. Strict Clippy, CI checks, the full suite
       (47 Rust and 516 TypeScript passed, 1 skipped), ten bundled compatibility
-      regressions, and all three Pi smokes passed. The queued-edit smoke and
-      per-tool rendering audit are deferred
+      regressions, and all three Pi smokes passed. Activated destination, Bash,
+      and custom reviews no longer pass a raw input JSON copy to TypeScript;
+      legacy reviews keep it (RED 383a677b). Strict Clippy, seven targeted
+      bundled regressions, npm run check, the full suite (47 Rust and 517
+      TypeScript passed, 1 skipped), and all three Pi smokes passed. The first
+      check run hit the known background-Bash cancellation timing failure;
+      a full retry passed. The queued-edit smoke and per-tool rendering audit
+      are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

@@ -2765,6 +2765,9 @@ function presentRegisteredPermissionReview(
   }
   if (request.kind === "bash") {
     const { review } = request;
+    if (review.inputJson === undefined) {
+      throw new Error("Bash permission review input is unavailable.");
+    }
     return present(
       {
         actor: { kind: "main" },
