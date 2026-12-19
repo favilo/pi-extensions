@@ -101,7 +101,7 @@ function registerBundledNative(
         ) {
           assert.match(
             request.kind,
-            /^(destination|policy_warning|bash|custom)$/,
+            /^(destination|policy_warning|bash|custom|activated)$/,
           );
           return presentPermissionReview.call(
             this,
@@ -542,7 +542,7 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   assert.deepEqual(placement, { kind: "pinned", reviewId: placement.reviewId });
 });
 
-test("Activated rich reviews omit the legacy copy of raw tool input", async (t) => {
+test("Activated rich reviews send only the display payload", async (t) => {
   const tool = "mcp__fixture__lookup";
   const seen: unknown[] = [];
   const fixture = createExportFixture(t, {
@@ -570,9 +570,25 @@ test("Activated rich reviews omit the legacy copy of raw tool input", async (t) 
   assert.equal(seen.length, reviewed.length);
   for (const review of seen) {
     assert.ok(review && typeof review === "object");
-    assert.equal("inputJson" in review, false);
     assert.ok("body" in review && typeof review.body === "string");
+    const displayKeys = new Set([
+      "body",
+      "previewText",
+      "stickyHeader",
+      "title",
+      "toolCallId",
+    ]);
+    assert.deepEqual(
+      Object.keys(review).filter((key) => !displayKeys.has(key)),
+      [],
+    );
   }
+  assert.deepEqual(seen[0], {
+    toolCallId: "bash",
+    title: "Allow bash command?",
+    body: "pi wants to run this shell command.\n\nprintf fixture-command",
+    previewText: "printf fixture-command",
+  });
 });
 
 test("Rust tries the inline card before falling back to transcript or prompt", async (t) => {
