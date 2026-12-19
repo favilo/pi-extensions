@@ -104,6 +104,8 @@ for ((i = 0; i < package_count; i++)); do
     source_path=$workspace
     replaced=1
   else
+    # Match a literal home prefix; Pi expands the original path later.
+    # shellcheck disable=SC2088
     case "$raw" in
       /* | '~' | '~/'*) source_path=$raw ;;
       # Pi resolves relative package paths against PI_CODING_AGENT_DIR.

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Source from a Bash UI test. The caller owns its scratch files and EXIT trap.
 # TUI_SUBMIT_KEY defaults to Enter; use Ctrl+Y for a session configured that way.
 # TUI_WAIT_MS optionally overrides the default assertion timeout.
