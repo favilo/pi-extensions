@@ -542,6 +542,39 @@ test("Rust supplies queued rich reviews with invocation-bound interaction and pr
   assert.deepEqual(placement, { kind: "pinned", reviewId: placement.reviewId });
 });
 
+test("Activated rich reviews omit the legacy copy of raw tool input", async (t) => {
+  const tool = "mcp__fixture__lookup";
+  const seen: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    compatibility: false,
+    registeredTools: [tool],
+    presentPermissionReview(request, _context, activation) {
+      assert.ok(activation);
+      seen.push(request);
+      return Promise.resolve({ decision: "deny" });
+    },
+  });
+  const context = { mode: "tui", hasUI: true, sessionId: "no-legacy-input" };
+  const outside = join(fixture.root, "outside.txt");
+  writeFileSync(outside, "fixture");
+  const reviewed = [
+    await fixture.bash("printf fixture-command", context),
+    await fixture.callTool(tool, { query: "fixture-query" }, context),
+    await fixture.readPath(outside, "fixture-read", context),
+  ];
+  for (const { result, delegated } of reviewed) {
+    assert.equal(delegated, false);
+    assert.ok(result && typeof result === "object" && "block" in result);
+    assert.equal(result.block, true);
+  }
+  assert.equal(seen.length, reviewed.length);
+  for (const review of seen) {
+    assert.ok(review && typeof review === "object");
+    assert.equal("inputJson" in review, false);
+    assert.ok("body" in review && typeof review.body === "string");
+  }
+});
+
 test("Rust tries the inline card before falling back to transcript or prompt", async (t) => {
   const placements: unknown[] = [];
   let inlineAttempts = 0;
