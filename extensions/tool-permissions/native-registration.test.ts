@@ -581,6 +581,61 @@ for (const [mode, ui] of [
   });
 }
 
+for (const [name, ui, hasPresenter] of [
+  ["missing UI", undefined, true],
+  ["no review controls", {}, false],
+  [
+    "malformed custom UI",
+    {
+      custom: true,
+      confirm: () => assert.fail("must not downgrade a malformed rich review"),
+    },
+    true,
+  ],
+] as const) {
+  test(`TUI ${name} blocks without using a presenter or compatibility`, async (t) => {
+    let presented = false;
+    const fixture = createExportFixture(t, {
+      presentPermissionReview: hasPresenter
+        ? async () => {
+            presented = true;
+            return { decision: "allow_once" };
+          }
+        : undefined,
+    });
+    assert.deepEqual(
+      await fixture.bash("printf fixture-command", {
+        mode: "tui",
+        hasUI: true,
+        ui,
+      }),
+      {
+        result: { block: true, reason: "Permission review UI is unavailable." },
+        delegated: false,
+      },
+    );
+    assert.equal(presented, false);
+  });
+}
+
+test("A callable rich TUI without a registered presenter retains compatibility", async (t) => {
+  const fixture = createExportFixture(t);
+  assert.deepEqual(
+    await fixture.bash("printf fixture-command", {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        custom: () =>
+          assert.fail("the test compatibility authorizer settles the call"),
+      },
+    }),
+    {
+      result: { block: true, reason: "delegated to TypeScript" },
+      delegated: true,
+    },
+  );
+});
+
 test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
   let activation: unknown;
   const placements: unknown[] = [];
