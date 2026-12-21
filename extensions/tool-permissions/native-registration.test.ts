@@ -491,6 +491,28 @@ test("native calls work without compatibility, but calls that need it block", as
   });
 });
 
+test("An anonymous raw bridge call cannot approve a registered rich review", async (t) => {
+  let presented = false;
+  const fixture = createExportFixture(t, {
+    compatibility: false,
+    presentPermissionReview() {
+      presented = true;
+      return Promise.resolve({ allowed: true, decision: "allow_once" });
+    },
+  });
+  assert.deepEqual(
+    await fixture.bash("printf fixture-command", { mode: "tui", hasUI: true }),
+    {
+      result: {
+        block: true,
+        reason: "Could not present bash permission review.",
+      },
+      delegated: false,
+    },
+  );
+  assert.equal(presented, false);
+});
+
 test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
   let activation: unknown;
   const placements: unknown[] = [];
