@@ -853,6 +853,10 @@ test(
       },
       delegated: false,
     });
+    assert.equal(
+      fixture.readAuditRecords().at(-1)?.reason,
+      "parent_signal_aborted",
+    );
     assert.equal(activation.signal.aborted, true);
     assert.equal(activation.interaction.isOpen(), false);
     assert.equal(
@@ -1515,6 +1519,7 @@ for (const [kind, cancellation] of [
         delegated: false,
       });
       assert.equal(cancellationAudit?.decision, "cancel");
+      assert.equal(cancellationAudit?.reason, "parent_signal_aborted");
       assert.deepEqual(await call("third"), {
         result: undefined,
         delegated: false,
@@ -2258,7 +2263,9 @@ test(
       path: fixture.expectedPath,
     });
     assert.equal(shown.signal.aborted, true);
-    assert.equal(fixture.readAudit().decision, "cancel");
+    const audit = fixture.readAudit();
+    assert.equal(audit.decision, "cancel");
+    assert.equal(audit.reason, "parent_signal_aborted");
 
     const next = await fixture.exportContext("@next.json", {
       ...context,
@@ -2269,6 +2276,40 @@ test(
     lateApproval?.(true);
   },
 );
+
+test("Rust audits different causes for an already-aborted signal and a presenter cancellation", async (t) => {
+  let presentations = 0;
+  const fixture = createExportFixture(t, {
+    async presentPermissionReview() {
+      presentations++;
+      return { decision: "cancel" };
+    },
+  });
+  const context = { mode: "tui", hasUI: true, sessionId: "cancellation-cause" };
+  const controller = new AbortController();
+  controller.abort("private fixture reason");
+  const aborted = await fixture.bash("printf aborted", {
+    ...context,
+    signal: controller.signal,
+  });
+  assert.deepEqual(aborted.result, {
+    block: true,
+    reason: "Permission review for bash was cancelled.",
+  });
+  assert.equal(presentations, 0);
+
+  const cancelled = await fixture.bash("printf cancelled", context);
+  assert.deepEqual(cancelled.result, aborted.result);
+  assert.equal(presentations, 1);
+  const records: { decision: string; reason?: string }[] =
+    fixture.readAuditRecords();
+  assert.deepEqual(
+    records
+      .filter((record) => record.decision === "cancel")
+      .map((record) => record.reason),
+    ["parent_signal_aborted", "presenter_cancelled"],
+  );
+});
 
 test("Rust prepares a TUI write review for the canonical export and binds the denial steering", async (t) => {
   let review: unknown;
