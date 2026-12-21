@@ -124,6 +124,10 @@ impl ReviewedTarget {
         }
     }
 
+    fn cancellation(&self) -> String {
+        cancelled_review(self.tool())
+    }
+
     fn allows_rule_save(&self) -> bool {
         !matches!(
             self,
@@ -144,6 +148,10 @@ impl ReviewedTarget {
         line[field] = value.as_str().into();
         line
     }
+}
+
+fn cancelled_review(tool: &str) -> String {
+    format!("Permission review for {tool} was cancelled.")
 }
 
 #[napi(string_enum = "snake_case")]
@@ -472,7 +480,14 @@ impl PolicyWarning {
             (WarningKind::ScopedPolicy, WarningOutcome::AllowOnce) => {
                 ("permissions", "allow_once_policy_warning", None)
             }
-            (WarningKind::ScopedPolicy, _) => (
+            (WarningKind::ScopedPolicy, WarningOutcome::Cancel) => (
+                "permissions",
+                "cancel",
+                Some(
+                    "Permission policy warning was cancelled. The policy could not be read.".into(),
+                ),
+            ),
+            (WarningKind::ScopedPolicy, WarningOutcome::Deny) => (
                 "permissions",
                 "deny_policy_error",
                 Some(
@@ -487,23 +502,22 @@ impl PolicyWarning {
                 "deny",
                 Some(format!("User denied {}.", tool.name())),
             ),
-            (WarningKind::ReadPath(tool), WarningOutcome::Cancel) => (
-                tool.name(),
-                "cancel",
-                Some(format!("User denied {}.", tool.name())),
-            ),
+            (WarningKind::ReadPath(tool), WarningOutcome::Cancel) => {
+                (tool.name(), "cancel", Some(cancelled_review(tool.name())))
+            }
         };
         let mut line = serde_json::json!({
             "tool": tool, "decision": decision, "cwd": self.cwd, "path": self.path,
         });
-        let denial = match self.kind {
-            WarningKind::ScopedPolicy => {
+        let denial = match (self.kind, outcome) {
+            (_, WarningOutcome::Cancel) => denial,
+            (WarningKind::ScopedPolicy, _) => {
                 if let Some(reason) = &denial {
                     line["reason"] = reason.as_str().into();
                 }
                 denial
             }
-            WarningKind::ReadPath(_) => {
+            (WarningKind::ReadPath(_), _) => {
                 if let Some(steering) = steering {
                     line["steering"] = steering.into();
                 }

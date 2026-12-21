@@ -127,17 +127,19 @@ impl RpcReview {
                         warning.settle(reply.env, &node, outcome, None)
                     }
                     ReviewTarget::Tool { cwd, subject } => {
-                        let decision = match reply.value {
-                            Some(PromptQueueDecision::Allow) if confirmed => "allow_once",
-                            Some(PromptQueueDecision::Deny) if active() => "deny",
-                            _ => "cancel",
+                        let (decision, blocked) = match reply.value {
+                            Some(PromptQueueDecision::Allow) if confirmed => ("allow_once", None),
+                            Some(PromptQueueDecision::Deny) if active() => {
+                                ("deny", Some(subject.denial()))
+                            }
+                            _ => ("cancel", Some(subject.cancellation())),
                         };
                         append_permission_record(
                             reply.env,
                             &node,
                             subject.audit_record(&cwd, decision),
                         );
-                        (!confirmed).then(|| subject.denial())
+                        blocked
                     }
                 };
                 Ok(denial)

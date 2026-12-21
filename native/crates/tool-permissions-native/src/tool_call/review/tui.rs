@@ -397,11 +397,15 @@ impl TuiOutcome {
             line["pattern"] = pattern.into();
             line["scope"] = scope.as_str().into();
         }
-        if let Some(steering) = &self.steering {
+        if !matches!(self.decision, ReviewDecision::Cancel)
+            && let Some(steering) = &self.steering
+        {
             line["steering"] = steering.as_str().into();
         }
         crate::audit::storage::append_permission_record(env, node, line);
-        if allowed {
+        if matches!(self.decision, ReviewDecision::Cancel) {
+            Some(subject.cancellation())
+        } else if allowed {
             None
         } else {
             Some(

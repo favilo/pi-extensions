@@ -1160,7 +1160,10 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(cancelled, {
-    result: { block: true, reason: `User denied ${tool}.` },
+    result: {
+      block: true,
+      reason: `Permission review for ${tool} was cancelled.`,
+    },
     delegated: false,
   });
   assert.equal(openedFiles.length, 2);
@@ -1502,7 +1505,7 @@ for (const [kind, cancellation] of [
       const queued = call("second", abort.signal);
       abort.abort();
       const cancelled = await queued;
-      const cancellationAudit = fixture.readAudit();
+      const cancellationAudit = fixture.readAuditRecords().at(-1);
       approveFirst();
 
       assert.deepEqual(await first, { result: undefined, delegated: false });
@@ -1511,7 +1514,7 @@ for (const [kind, cancellation] of [
         result: { block: true, reason: cancellation },
         delegated: false,
       });
-      assert.equal(cancellationAudit.decision, "cancel");
+      assert.equal(cancellationAudit?.decision, "cancel");
       assert.deepEqual(await call("third"), {
         result: undefined,
         delegated: false,
