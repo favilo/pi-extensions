@@ -99,10 +99,7 @@ function registerBundledNative(
           context: unknown,
           activation: unknown,
         ) {
-          assert.match(
-            request.kind,
-            /^(destination|policy_warning|bash|custom|activated)$/,
-          );
+          assert.equal(request.kind, "activated");
           return presentPermissionReview.call(
             this,
             request.review,
@@ -392,6 +389,11 @@ function createExportFixture(
   const toolResult = handlers.get("tool_result");
   assert.ok(toolCall);
   assert.ok(toolResult);
+  const defaultContext = {
+    cwd,
+    hasUI: false,
+    sessionManager: { getSessionId: () => root },
+  };
   return {
     root,
     toolResult(toolCallId: string) {
@@ -401,7 +403,7 @@ function createExportFixture(
       const input = { id: "child-1", full_context: path };
       const result = await toolCall(
         { toolName: "subagent_result", toolCallId: "export", input },
-        { cwd, hasUI: false, ...context },
+        { ...defaultContext, ...context },
       );
       return { result, delegated, path: input.full_context };
     },
@@ -414,7 +416,7 @@ function createExportFixture(
       const input = reason === undefined ? { path } : { path, reason };
       const result = await toolCall(
         { toolName, toolCallId: toolName, input },
-        { cwd, hasUI: false, ...context },
+        { ...defaultContext, ...context },
       );
       return { result, delegated, path: input.path };
     },
@@ -428,21 +430,21 @@ function createExportFixture(
         reason === undefined ? { path, content } : { path, content, reason };
       const result = await toolCall(
         { toolName: "write", toolCallId: "write", input },
-        { cwd, hasUI: false, ...context },
+        { ...defaultContext, ...context },
       );
       return { result, delegated, path: input.path };
     },
     async callTool(toolName: string, input: unknown, context = {}) {
       const result = await toolCall(
         { toolName, toolCallId: toolName, input },
-        { cwd, hasUI: false, ...context },
+        { ...defaultContext, ...context },
       );
       return { result, delegated };
     },
     async bash(command: string, context = {}) {
       const result = await toolCall(
         { toolName: "bash", toolCallId: "bash", input: { command } },
-        { cwd, hasUI: false, ...context },
+        { ...defaultContext, ...context },
       );
       return { result, delegated };
     },
@@ -450,7 +452,7 @@ function createExportFixture(
       const input = { path, edits };
       const result = await toolCall(
         { toolName: "edit", toolCallId: "edit", input },
-        { cwd, hasUI: false, ...context },
+        { ...defaultContext, ...context },
       );
       return { result, delegated, path: input.path };
     },
@@ -501,7 +503,11 @@ test("An anonymous raw bridge call cannot approve a registered rich review", asy
     },
   });
   assert.deepEqual(
-    await fixture.bash("printf fixture-command", { mode: "tui", hasUI: true }),
+    await fixture.bash("printf fixture-command", {
+      mode: "tui",
+      hasUI: true,
+      sessionManager: undefined,
+    }),
     {
       result: {
         block: true,
@@ -1127,14 +1133,34 @@ test("Rust binds rich-review allow steering to the matching result exactly once"
   assert.equal(fixture.toolResult("read"), undefined);
 });
 
-test("Rust reviews custom tools and drafts rules only for registered names", async (t) => {
+test("Rust reviews custom tools and allows rule editing only for registered names", async (t) => {
   const requests: unknown[] = [];
   const known = "mcp__fixture__lookup";
   const unknown = "mcp__fixture__missing";
   const fixture = createExportFixture(t, {
     registeredTools: [known],
-    presentPermissionReview(request) {
+    presentPermissionReview(request, _context, activation) {
       requests.push(request);
+      assert.ok(activation);
+      assert.ok(
+        request && typeof request === "object" && "toolCallId" in request,
+      );
+      assert.equal(activation.interaction.beginRuleEdit(), true);
+      const draftResult = activation.interaction.persistRule(
+        "edited",
+        { scope: "user", ruleJson: '{"query":"(?!)"}' },
+        nodeHost,
+        {
+          agentDir: () => fixture.root,
+          configDirName: ".pi",
+          trustEntry: () => null,
+        },
+      );
+      assert.equal(
+        draftResult.outcome,
+        request.toolCallId === known ? "failed" : "inactive",
+      );
+      activation.interaction.endRuleEdit();
       return Promise.resolve({ allowed: false, decision: "deny" });
     },
   });
@@ -1154,12 +1180,8 @@ test("Rust reviews custom tools and drafts rules only for registered names", asy
   const [knownReview, unknownReview] = requests;
   assert.deepEqual(knownReview, {
     toolCallId: known,
-    cwd: join(fixture.root, "project", "nested"),
-    customTool: known,
     title: `Allow ${known}?`,
     body: `pi wants to call a known MCP tool without a matching permission rule.\n\nTool: ${known}\n\nArguments:\n{\n  "query": "fixture"\n}`,
-    inputJson: '{"query":"fixture"}',
-    ruleDraft: { query: "(?!)" },
   });
   assert.ok(
     unknownReview &&
@@ -1383,7 +1405,6 @@ test("Rust presents and settles a Bash review without delegating authorization",
     },
   });
   const command = "printf first\nprintf second";
-  const cwd = join(fixture.root, "project", "nested");
   const result = await fixture.bash(command, { hasUI: true, mode: "tui" });
 
   assert.deepEqual(result, {
@@ -1396,13 +1417,9 @@ test("Rust presents and settles a Bash review without delegating authorization",
   });
   assert.deepEqual(captured, {
     toolCallId: "bash",
-    cwd,
-    command,
     title: "Allow bash command?",
     body: `pi wants to run this shell command.\n\n${command}`,
-    inputJson: JSON.stringify({ command }),
-    suggestedPattern: `^${command}$`,
-    subcommands: ["printf first", "printf second"],
+    previewText: command,
   });
   const record = fixture.readAuditRecords().at(-1);
   assert.equal(record.tool, "bash");
@@ -1709,19 +1726,10 @@ test("Rust presents a no-change write review with its preview and call reason", 
   const preview = `Path: ${canonical}\n\nNo content changes detected.`;
   assert.deepEqual(captured, {
     toolCallId: "write",
-    cwd,
-    path: canonical,
     title: `Allow write to ${canonical}?`,
     stickyHeader: "Path: existing.txt",
-    toolName: "write",
-    inputJson: JSON.stringify({
-      content: "same content\n",
-      path: canonical,
-      reason: "  reapply the fixture  ",
-    }),
     body: `Reason: reapply the fixture\n\n${preview}`,
     previewText: preview,
-    suggestedPattern: `^${canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
   });
   assert.equal(fixture.readAudit().decision, "deny");
 });
@@ -2155,8 +2163,6 @@ test("Rust prepares a TUI write review for the canonical export and binds the de
   });
   assert.deepEqual(review, {
     toolCallId: "export",
-    cwd: join(fixture.root, "project", "nested"),
-    path: fixture.expectedPath,
     title: "Export subagent result?",
     stickyHeader: "Path: export.json",
     body: [
@@ -2166,7 +2172,6 @@ test("Rust prepares a TUI write review for the canonical export and binds the de
       `Target: ${fixture.expectedPath}`,
       "Overwrite: false",
     ].join("\n"),
-    suggestedPattern: `^${fixture.expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
   });
   const audit = fixture.readAudit();
   assert.equal(audit.decision, "deny");
@@ -2261,18 +2266,20 @@ test("Rust allows a TUI export once after the user accepts an unreadable policy 
     delegated: false,
     path: fixture.expectedPath,
   });
-  assert.ok(warning && typeof warning === "object" && "diagnostic" in warning);
+  assert.ok(
+    warning &&
+      typeof warning === "object" &&
+      "body" in warning &&
+      typeof warning.body === "string",
+  );
   assert.match(
-    String(warning.diagnostic),
+    warning.body,
     /^User permission policy could not be read: .*EISDIR/,
   );
+  assert.ok(warning.body.endsWith(`\n\nPath: ${policy}`));
   assert.deepEqual(warning, {
-    toolCallId: "export",
-    cwd: join(fixture.root, "project", "nested"),
-    path: policy,
     title: "Permission policy warning",
-    diagnostic: warning.diagnostic,
-    body: `${warning.diagnostic}\n\nPath: ${policy}`,
+    body: warning.body,
   });
   const audit = fixture.readAudit();
   assert.equal(audit.decision, "allow_once_policy_warning");
@@ -2812,13 +2819,8 @@ test("Rust presents and audits a TUI review for an unlisted external read", asyn
   });
   assert.deepEqual(review, {
     toolCallId: "read",
-    toolName: "read",
-    inputJson: JSON.stringify({ path: canonical, reason: "check the fixture" }),
-    cwd: join(fixture.root, "project", "nested"),
-    path: canonical,
     title: "Allow external read path?",
     body: `pi wants to use read on a path outside the project directory.\n\nProject: ${project}\nPath: ${canonical}\n\nRules are stored under permissions.read in ${join(fixture.root, "permissions.toml")}.`,
-    suggestedPattern: `^${canonical.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
   });
   const audit = fixture.readAudit();
   assert.equal(audit.tool, "read");

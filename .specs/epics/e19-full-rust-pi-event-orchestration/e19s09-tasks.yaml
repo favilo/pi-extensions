@@ -187,7 +187,7 @@ tasks:
       check run hit the known background-Bash cancellation timing failure;
       a full retry passed. Activated reviews now carry only display text and
       the optional call reference, sticky header, and preview selected in Rust
-      (RED 1b50043b). No-session requests keep the legacy payload. Strict
+      (RED 1b50043b). At that slice, no-session requests kept the legacy payload. Strict
       Clippy, all 120 bundled registration tests, npm run check, the full suite
       (47 Rust and 517 TypeScript passed, 1 skipped), and all three Pi smokes
       passed on this change. The [Pi CLI context audit](../../verifications/e19s09-pi-contexts.md)
@@ -198,9 +198,14 @@ tasks:
       TypeScript authorizer or rich presenter. Both SDK tests and npm run check
       passed. The full suite passed on retry (47 Rust and 519 TypeScript,
       1 skipped) after the known background-Bash cancellation timing failure.
-      Arbitrary rich SDK adapters and raw bridge contexts remain outside this
-      proof. The queued-edit smoke and
-      per-tool rendering audit are deferred
+      Anonymous registered TUI reviews now block without calling the presenter
+      (RED faf23908). Rust sends only an activated display request, and the
+      registered TypeScript presenter no longer reconstructs legacy reviews.
+      Policy compatibility, plain confirmation routing, and e24 callbacks are
+      unchanged. Strict Clippy, bundled registration and SDK regressions,
+      npm run check, the full suite (47 Rust and 520 TypeScript passed, 1 skipped),
+      and the installed-Pi mode and preview smokes passed. The queued-edit
+      smoke and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

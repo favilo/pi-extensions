@@ -139,7 +139,6 @@ fn prepare_review(
         title: format!("Allow {name}?"),
         body: format!("{intro}\n\nTool: {name}\n\nArguments:\n{text}"),
         custom_tool: name,
-        input_json,
         rule_draft,
     }))
 }

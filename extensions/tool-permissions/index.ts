@@ -2671,138 +2671,24 @@ function presentRegisteredPermissionReview(
   pi: ExtensionAPI,
   request: NativePermissionReview,
   context: PermissionContext,
-  steering: RegistrationSteering,
-  activation?: NativeReviewActivation,
-): Promise<NativeReviewIntent | PermissionResult> {
-  if (request.kind === "activated") {
-    if (!activation)
-      throw new Error("Permission review activation is unavailable.");
-    const { review } = request;
-    return presentScrollablePermission(
-      pi,
-      context,
-      review.title,
-      review.body,
-      undefined,
-      review.stickyHeader,
-      activation.signal,
-      review.toolCallId,
-      review.previewText,
-      activation,
-    ).then(({ decision, steering }) => ({ decision, steering }));
-  }
-  if (activation)
-    throw new Error("Activated permission review display is unavailable.");
-  const ctx: PermissionContext = {
-    ...context,
-    cwd: request.review.cwd,
-    toolCallId: request.review.toolCallId,
-    // Rust binds approved steering after validating the rich review outcome.
-    recordNativeSteering: undefined,
-    discardNativeSteering: undefined,
-    trackNativePreview: steering.trackPermissionPreview,
-  };
-  const present = (
-    target: ScrollablePermissionRequest,
-    title: string,
-    body: string,
-    allowPattern?: AllowPatternOption,
-    stickyHeader?: string,
-    previewText?: string,
-  ) =>
-    askScrollablePermission(
-      pi,
-      ctx,
-      target,
-      title,
-      body,
-      allowPattern,
-      stickyHeader,
-      previewText,
-    );
-  if (request.kind === "policy_warning") {
-    const { review } = request;
-    return present(
-      {
-        actor: { kind: "main" },
-        toolName: review.toolName ?? "permissions",
-        input: { path: review.path, diagnostic: review.diagnostic },
-        cwd: review.cwd,
-        toolCallId: review.toolName ? review.toolCallId : undefined,
-      },
-      review.title,
-      review.body,
-    );
-  }
-  if (request.kind === "custom") {
-    const { review } = request;
-    return present(
-      {
-        actor: { kind: "main" },
-        toolName: review.customTool,
-        input:
-          review.inputJson === undefined
-            ? undefined
-            : JSON.parse(review.inputJson),
-        cwd: review.cwd,
-        toolCallId: review.toolCallId,
-      },
-      review.title,
-      review.body,
-      review.ruleDraft === undefined
-        ? undefined
-        : {
-            toolName: review.customTool,
-            suggestedRule: review.ruleDraft,
-            subject: "filter calls to this tool",
-            editOnly: true,
-          },
-    );
-  }
-  if (request.kind === "bash") {
-    const { review } = request;
-    return present(
-      {
-        actor: { kind: "main" },
-        toolName: "bash",
-        input: JSON.parse(review.inputJson),
-        cwd: review.cwd,
-        toolCallId: review.toolCallId,
-      },
-      review.title,
-      review.body,
-      {
-        toolName: "bash",
-        suggestedRule: { command: review.suggestedPattern },
-        subject: review.command,
-        subcommands: review.subcommands,
-      },
-      undefined,
-      review.command,
-    );
+  activation: NativeReviewActivation,
+): Promise<NativeReviewIntent> {
+  if (request.kind !== "activated" || !activation) {
+    throw new Error("Permission review activation is unavailable.");
   }
   const { review } = request;
-  const toolName = review.toolName ?? "write";
-  return present(
-    {
-      actor: { kind: "main" },
-      toolName,
-      input: review.inputJson
-        ? JSON.parse(review.inputJson)
-        : { path: review.path },
-      cwd: review.cwd,
-      toolCallId: review.toolCallId,
-    },
+  return presentScrollablePermission(
+    pi,
+    context,
     review.title,
     review.body,
-    {
-      toolName,
-      suggestedRule: { path: review.suggestedPattern },
-      subject: review.path,
-    },
+    undefined,
     review.stickyHeader,
+    activation.signal,
+    review.toolCallId,
     review.previewText,
-  );
+    activation,
+  ).then(({ decision, steering }) => ({ decision, steering }));
 }
 
 export default function toolPermissionPolicy(pi: ExtensionAPI) {
@@ -2852,13 +2738,7 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
       authorizeSubagentCall: (event, ctx) =>
         handleDeferredSubagentCall(event, ctx, pi, steering),
       presentPermissionReview: (review, ctx, activation) =>
-        presentRegisteredPermissionReview(
-          pi,
-          review,
-          ctx,
-          steering,
-          activation,
-        ),
+        presentRegisteredPermissionReview(pi, review, ctx, activation),
     } satisfies NativeRegistrationBridge),
     registrationNodeHost,
   );

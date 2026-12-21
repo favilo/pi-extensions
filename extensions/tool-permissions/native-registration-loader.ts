@@ -27,52 +27,6 @@ type NativeRegistrationHost = Pick<
   "on" | "registerCommand" | "registerEntryRenderer"
 >;
 
-type NativePathReviewTool = "read" | "grep" | "find" | "ls" | "write" | "edit";
-
-type NativeDestinationReview = {
-  toolCallId: string;
-  cwd: string;
-  path: string;
-  title: string;
-  stickyHeader?: string;
-  toolName?: NativePathReviewTool;
-  inputJson?: string;
-  body: string;
-  previewText?: string;
-  suggestedPattern: string;
-};
-
-type NativePolicyWarning = {
-  toolCallId: string;
-  cwd: string;
-  path: string;
-  title: string;
-  body: string;
-  diagnostic: string;
-  toolName?: NativePathReviewTool;
-};
-
-type NativeBashReview = {
-  toolCallId: string;
-  cwd: string;
-  command: string;
-  title: string;
-  body: string;
-  inputJson: string;
-  suggestedPattern: string;
-  subcommands: string[];
-};
-
-type NativeCustomReview = {
-  toolCallId: string;
-  cwd: string;
-  customTool: string;
-  title: string;
-  body: string;
-  inputJson?: string;
-  ruleDraft?: Record<string, string>;
-};
-
 type NativeActivatedReview = {
   title: string;
   body: string;
@@ -81,12 +35,10 @@ type NativeActivatedReview = {
   previewText?: string;
 };
 
-export type NativePermissionReview =
-  | { kind: "activated"; review: NativeActivatedReview }
-  | { kind: "destination"; review: NativeDestinationReview }
-  | { kind: "policy_warning"; review: NativePolicyWarning }
-  | { kind: "bash"; review: NativeBashReview }
-  | { kind: "custom"; review: NativeCustomReview };
+export type NativePermissionReview = {
+  kind: "activated";
+  review: NativeActivatedReview;
+};
 
 export type NativeReviewActivation = {
   signal: AbortSignal;
@@ -131,8 +83,8 @@ export type NativeRegistrationBridge = {
   presentPermissionReview?(
     review: NativePermissionReview,
     context: PermissionContext,
-    activation?: NativeReviewActivation,
-  ): Promise<NativeReviewIntent | PermissionResult>;
+    activation: NativeReviewActivation,
+  ): Promise<NativeReviewIntent>;
   trackPermissionPreview?(
     toolCallId: string,
     review: PromptInteraction,

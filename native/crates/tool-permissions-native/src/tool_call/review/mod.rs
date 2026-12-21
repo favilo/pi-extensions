@@ -13,7 +13,6 @@ use napi::{Env, JsValue, Result, ValueType};
 use napi_derive::napi;
 use pi_api::NodeHost;
 
-#[napi(object)]
 pub(crate) struct DestinationReview {
     pub tool_call_id: String,
     pub cwd: String,
@@ -21,20 +20,17 @@ pub(crate) struct DestinationReview {
     pub title: String,
     pub sticky_header: Option<String>,
     pub tool_name: Option<ReviewTool>,
-    pub input_json: Option<String>,
     pub body: String,
     pub preview_text: Option<String>,
     pub suggested_pattern: String,
 }
 
-#[napi(object)]
 pub(crate) struct BashReview {
     pub tool_call_id: String,
     pub cwd: String,
     pub command: String,
     pub title: String,
     pub body: String,
-    pub input_json: String,
     pub suggested_pattern: String,
     pub subcommands: Vec<String>,
 }
@@ -59,7 +55,6 @@ impl BashReview {
             command,
             title: "Allow bash command?".into(),
             body,
-            input_json: input.to_string(),
             subcommands,
         }))
     }
@@ -76,14 +71,12 @@ impl BashReview {
     }
 }
 
-#[napi(object)]
 pub(crate) struct CustomReview {
     pub tool_call_id: String,
     pub cwd: String,
     pub custom_tool: String,
     pub title: String,
     pub body: String,
-    pub input_json: Option<String>,
     pub rule_draft: Option<std::collections::HashMap<String, String>>,
 }
 
@@ -207,7 +200,6 @@ impl DestinationReview {
             title: "Export subagent result?".into(),
             sticky_header: Some(format!("Path: {display}")),
             tool_name: None,
-            input_json: None,
             preview_text: None,
             body: format!(
                 "Export full versioned child context to a local file.\n\nChild ID: {child}\nTarget: {path}\nOverwrite: {overwrite}"
@@ -221,7 +213,6 @@ impl DestinationReview {
         cwd: &str,
         target: &PathTrustResponse,
         user_policy: &str,
-        input: &serde_json::Value,
         tool: ReviewTool,
     ) -> Result<Option<Self>> {
         let Some(tool_call_id) = review_id(event)? else {
@@ -237,7 +228,6 @@ impl DestinationReview {
             title: format!("Allow external {tool_name} path?"),
             sticky_header: None,
             tool_name: Some(tool),
-            input_json: Some(input.to_string()),
             preview_text: None,
             body: format!(
                 "pi wants to use {tool_name} on a path outside the project directory.\n\nProject: {project}\nPath: {path}\n\nRules are stored under permissions.read in {user_policy}."
@@ -274,7 +264,6 @@ impl DestinationReview {
             title,
             sticky_header,
             tool_name: Some(tool),
-            input_json: Some(input.to_string()),
             body: format!("{prefix}{preview}"),
             preview_text: Some(preview),
             suggested_pattern: exact_pattern(path),

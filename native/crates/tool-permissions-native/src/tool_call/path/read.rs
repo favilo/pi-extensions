@@ -103,8 +103,7 @@ pub(crate) fn authorize(
             Some(false) => {}
         }
         if !headless {
-            let Some(review) =
-                external_review(event, context, &cwd, &target, &policy, &normalized, tool)?
+            let Some(review) = external_review(event, context, &cwd, &target, &policy, tool)?
             else {
                 return Ok(ToolDecision::Delegate);
             };
@@ -140,14 +139,13 @@ fn external_review(
     cwd: &str,
     target: &crate::contract::PathTrustResponse,
     policy: &Scope,
-    input: &serde_json::Value,
     tool: ReviewTool,
 ) -> Result<Option<DestinationReview>> {
     if context.get::<bool>("hasUI")? != Some(true) {
         return Ok(None);
     }
     let user_policy = policy.user_policy_path()?;
-    DestinationReview::prepare_read(event, cwd, target, &user_policy, input, tool)
+    DestinationReview::prepare_read(event, cwd, target, &user_policy, tool)
 }
 
 fn containment(
