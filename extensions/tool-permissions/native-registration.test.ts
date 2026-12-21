@@ -393,6 +393,10 @@ function createExportFixture(
     cwd,
     hasUI: false,
     sessionManager: { getSessionId: () => root },
+    ui: {
+      custom: () =>
+        assert.fail("the registration fixture uses a stub presenter"),
+    },
   };
   return {
     root,

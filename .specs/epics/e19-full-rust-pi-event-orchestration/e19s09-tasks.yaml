@@ -214,8 +214,12 @@ tasks:
       confirmation now block in Rust instead of delegating (RED 7859e06c).
       Strict Clippy, 130 bundled registration and SDK tests, npm run check, the
       full suite (47 Rust and 527 TypeScript passed, 1 skipped), and installed-Pi
-      mode and preview smokes passed. The queued-edit smoke and per-tool
-      rendering audit are deferred
+      mode and preview smokes passed. TUI contexts with missing or malformed
+      review controls also block; a callable custom UI without a registered
+      presenter still delegates (RED 3b5537bb). Strict Clippy, 134 registration
+      and SDK tests, npm run check, the full suite (47 Rust and 531 TypeScript
+      passed, 1 skipped), and the installed-Pi mode and preview smokes passed.
+      The queued-edit smoke and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

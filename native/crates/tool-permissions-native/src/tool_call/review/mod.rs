@@ -293,20 +293,22 @@ impl DestinationReview {
 
 enum ReviewPresentation {
     Confirmation(String),
-    Unavailable(ConfirmationUnavailable),
+    Unavailable(ReviewUnavailable),
     Tui,
     Delegate,
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ConfirmationUnavailable {
+enum ReviewUnavailable {
     #[error("{}", MISSING_REVIEW_SESSION)]
-    MissingSession,
+    Session,
     #[error("Permission confirmation is unavailable.")]
-    MissingUi,
+    Confirmation,
+    #[error("Permission review UI is unavailable.")]
+    Tui,
 }
 
-impl ConfirmationUnavailable {
+impl ReviewUnavailable {
     fn deny(&self) -> ToolDecision {
         ToolDecision::Deny(self.to_string().into())
     }
@@ -317,45 +319,58 @@ impl ReviewPresentation {
         let mode = context.get::<String>("mode")?;
         match mode.as_deref() {
             Some("rpc") => Ok(Self::confirmation(context)),
-            Some("tui") => match Self::confirm_only(context, true)? {
-                Self::Delegate if tui_available => Ok(Self::Tui),
-                presentation => Ok(presentation),
-            },
-            // Outside TUI/RPC the compatibility presenter only uses ui.confirm,
-            // so a context without that method cannot gain a presentation there.
-            _ => match Self::confirm_only(context, false)? {
-                Self::Delegate => Ok(Self::Unavailable(ConfirmationUnavailable::MissingUi)),
-                presentation => Ok(presentation),
-            },
+            Some("tui") => Self::tui(context, tui_available),
+            // Outside TUI/RPC the compatibility presenter only uses ui.confirm.
+            _ => Self::plain_confirmation(context),
         }
     }
 
     fn confirmation(context: &Object) -> Self {
         ScopedPi::session_id(context).map_or(
-            Self::Unavailable(ConfirmationUnavailable::MissingSession),
+            Self::Unavailable(ReviewUnavailable::Session),
             Self::Confirmation,
         )
     }
 
-    fn confirm_only(context: &Object, is_tui: bool) -> Result<Self> {
+    fn tui(context: &Object, tui_available: bool) -> Result<Self> {
+        let unavailable = Self::Unavailable(ReviewUnavailable::Tui);
         let Some(ui) = context.get::<Object>("ui")? else {
-            return Ok(Self::Delegate);
+            return Ok(unavailable);
         };
-        // A rich TUI context must keep its richer review, through the native
-        // presenter when present or the compatibility path otherwise.
-        if is_tui
-            && ui
-                .get::<Unknown>("custom")?
-                .is_some_and(|custom| custom.coerce_to_bool().unwrap_or(true))
-        {
-            return Ok(Self::Delegate);
-        }
-        match ui.get::<Unknown>("confirm")? {
-            Some(confirm) if confirm.get_type()? == ValueType::Function => {
-                Ok(Self::confirmation(context))
+        if let Some(custom) = ui.get::<Unknown>("custom")? {
+            if custom.get_type()? == ValueType::Function {
+                return Ok(if tui_available {
+                    Self::Tui
+                } else {
+                    Self::Delegate
+                });
             }
-            _ => Ok(Self::Delegate),
+            // A truthy custom capability selects the rich UI in TypeScript.
+            // If it is malformed, do not downgrade to a different review.
+            if custom.coerce_to_bool().unwrap_or(true) {
+                return Ok(unavailable);
+            }
         }
+        if Self::has_confirmation(&ui)? {
+            return Ok(Self::confirmation(context));
+        }
+        Ok(unavailable)
+    }
+
+    fn plain_confirmation(context: &Object) -> Result<Self> {
+        if let Some(ui) = context.get::<Object>("ui")?
+            && Self::has_confirmation(&ui)?
+        {
+            return Ok(Self::confirmation(context));
+        }
+        Ok(Self::Unavailable(ReviewUnavailable::Confirmation))
+    }
+
+    fn has_confirmation(ui: &Object) -> Result<bool> {
+        Ok(match ui.get::<Unknown>("confirm")? {
+            Some(confirm) => confirm.get_type()? == ValueType::Function,
+            None => false,
+        })
     }
 }
 
