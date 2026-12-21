@@ -13,7 +13,9 @@ boundary.
   call reference, sticky header, or preview text chosen by Rust. Rule drafts,
   suggested patterns, Bash subcommands, and raw argument JSON do not cross this
   path. Registered TUI reviews without a session ID block before calling the
-  presenter. The [Pi 1.8.0 CLI context audit](../../verifications/e19s09-pi-contexts.md)
+  presenter. Recognized RPC and confirm-only reviews also block without a
+  session ID instead of calling the compatibility authorizer. The
+  [Pi 1.8.0 CLI context audit](../../verifications/e19s09-pi-contexts.md)
   found a session-manager ID in all four CLI modes, including `--no-session`.
   The SDK runner also keeps a session-manager ID and settles headless and
   confirmation-only requests with no explicit mode in Rust. Arbitrary rich SDK

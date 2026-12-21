@@ -10,7 +10,7 @@ use crate::prompt::QueuedConfirmation;
 use crate::tool_call::ToolCallId;
 use napi::bindgen_prelude::{JsObjectValue, Object, PromiseRaw};
 use napi::{Env, Result};
-use pi_api::{NodeHost, ScopedPi};
+use pi_api::NodeHost;
 use std::rc::Rc;
 
 pub(crate) struct RpcReview {
@@ -27,9 +27,8 @@ enum ReviewTarget {
 }
 
 impl RpcReview {
-    pub(super) fn prepare(context: &Object, review: DestinationReview) -> Option<Self> {
+    pub(super) fn prepare(session_id: String, review: DestinationReview) -> Option<Self> {
         let tool_call_id = ToolCallId::parse(&review.tool_call_id).ok()?;
-        let session_id = ScopedPi::session_id(context).ok()?;
         let body = match review.sticky_header {
             Some(header) => format!("{header}\n\n{}", review.body),
             None => review.body,
@@ -51,10 +50,10 @@ impl RpcReview {
         })
     }
 
-    pub(super) fn prepare_bash(context: &Object, review: BashReview) -> Option<Self> {
+    pub(super) fn prepare_bash(session_id: String, review: BashReview) -> Option<Self> {
         Some(Self {
             confirmation: QueuedConfirmation {
-                session_id: ScopedPi::session_id(context).ok()?,
+                session_id,
                 tool_call_id: ToolCallId::parse(&review.tool_call_id).ok()?,
                 title: review.title,
                 body: review.body,
@@ -66,10 +65,10 @@ impl RpcReview {
         })
     }
 
-    pub(super) fn prepare_custom(context: &Object, review: CustomReview) -> Option<Self> {
+    pub(super) fn prepare_custom(session_id: String, review: CustomReview) -> Option<Self> {
         Some(Self {
             confirmation: QueuedConfirmation {
-                session_id: ScopedPi::session_id(context).ok()?,
+                session_id,
                 tool_call_id: ToolCallId::parse(&review.tool_call_id).ok()?,
                 title: review.title,
                 body: review.body,
@@ -85,13 +84,11 @@ impl RpcReview {
     }
 
     pub(super) fn prepare_policy_warning(
-        context: &Object,
+        session_id: String,
         event: &Object,
         warning: PolicyWarning,
     ) -> Result<Option<Self>> {
-        let (Some(tool_call_id), Ok(session_id)) =
-            (review_id(event)?, ScopedPi::session_id(context))
-        else {
+        let Some(tool_call_id) = review_id(event)? else {
             return Ok(None);
         };
         Ok(Some(Self {

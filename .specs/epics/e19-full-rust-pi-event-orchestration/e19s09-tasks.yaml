@@ -204,8 +204,13 @@ tasks:
       Policy compatibility, plain confirmation routing, and e24 callbacks are
       unchanged. Strict Clippy, bundled registration and SDK regressions,
       npm run check, the full suite (47 Rust and 520 TypeScript passed, 1 skipped),
-      and the installed-Pi mode and preview smokes passed. The queued-edit
-      smoke and per-tool rendering audit are deferred
+      and the installed-Pi mode and preview smokes passed. Recognized RPC and
+      confirm-only reviews without a session ID also block without delegating
+      or calling the UI (RED 250ce284). Identified and unsupported review routes
+      retain their existing behavior. Strict Clippy, 127 bundled registration
+      and SDK regressions, npm run check, the full suite (47 Rust and 524
+      TypeScript passed, 1 skipped), and installed-Pi mode and preview smokes
+      passed. The queued-edit smoke and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

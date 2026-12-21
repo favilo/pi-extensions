@@ -1,8 +1,8 @@
 //! Adapts Rust-owned reviews to the shared Pi TUI presenter during migration.
 
 use super::{
-    BashReview, CustomReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget,
-    ToolCallId, WarningOutcome,
+    BashReview, CustomReview, DestinationReview, MISSING_REVIEW_SESSION, PolicyWarning, ReviewTool,
+    ReviewedTarget, ToolCallId, WarningOutcome,
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
 use crate::interactive::preview::{PreviewCleanup, SessionPreviews, bind_placement};
@@ -224,9 +224,7 @@ impl TuiPresenter {
         let (Some(queue_id), Ok(session_id)) =
             (tool_call_id.clone(), ScopedPi::session_id(&context))
         else {
-            return Err(napi::Error::from_reason(
-                "Permission prompt session identity is unavailable.",
-            ));
+            return Err(napi::Error::from_reason(MISSING_REVIEW_SESSION));
         };
         let queue = QueuedPrompt {
             session_id,

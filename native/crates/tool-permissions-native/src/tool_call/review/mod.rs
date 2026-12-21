@@ -11,7 +11,9 @@ use crate::contract::PathTrustResponse;
 use napi::bindgen_prelude::{Object, Unknown};
 use napi::{Env, JsValue, Result, ValueType};
 use napi_derive::napi;
-use pi_api::NodeHost;
+use pi_api::{NodeHost, ScopedPi};
+
+const MISSING_REVIEW_SESSION: &str = "Permission prompt session identity is unavailable.";
 
 pub(crate) struct DestinationReview {
     pub tool_call_id: String,
@@ -62,8 +64,13 @@ impl BashReview {
     pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
         Ok(
             match ReviewPresentation::for_context(context, tui_available)? {
-                ReviewPresentation::Confirmation => RpcReview::prepare_bash(context, self)
-                    .map_or(ToolDecision::Delegate, ToolDecision::Rpc),
+                ReviewPresentation::Confirmation(session_id) => {
+                    RpcReview::prepare_bash(session_id, self)
+                        .map_or(ToolDecision::Delegate, ToolDecision::Rpc)
+                }
+                ReviewPresentation::Unidentified => {
+                    ToolDecision::Deny(MISSING_REVIEW_SESSION.into())
+                }
                 ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Bash(self)),
                 ReviewPresentation::Delegate => ToolDecision::Delegate,
             },
@@ -84,8 +91,13 @@ impl CustomReview {
     pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
         Ok(
             match ReviewPresentation::for_context(context, tui_available)? {
-                ReviewPresentation::Confirmation => RpcReview::prepare_custom(context, self)
-                    .map_or(ToolDecision::Delegate, ToolDecision::Rpc),
+                ReviewPresentation::Confirmation(session_id) => {
+                    RpcReview::prepare_custom(session_id, self)
+                        .map_or(ToolDecision::Delegate, ToolDecision::Rpc)
+                }
+                ReviewPresentation::Unidentified => {
+                    ToolDecision::Deny(MISSING_REVIEW_SESSION.into())
+                }
                 ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Custom(self)),
                 ReviewPresentation::Delegate => ToolDecision::Delegate,
             },
@@ -272,9 +284,12 @@ impl DestinationReview {
 
     pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
         match ReviewPresentation::for_context(context, tui_available)? {
-            ReviewPresentation::Confirmation => {
-                Ok(RpcReview::prepare(context, self)
+            ReviewPresentation::Confirmation(session_id) => {
+                Ok(RpcReview::prepare(session_id, self)
                     .map_or(ToolDecision::Delegate, ToolDecision::Rpc))
+            }
+            ReviewPresentation::Unidentified => {
+                Ok(ToolDecision::Deny(MISSING_REVIEW_SESSION.into()))
             }
             ReviewPresentation::Tui => Ok(ToolDecision::Tui(TuiReview::Destination(self))),
             ReviewPresentation::Delegate => Ok(ToolDecision::Delegate),
@@ -283,7 +298,8 @@ impl DestinationReview {
 }
 
 enum ReviewPresentation {
-    Confirmation,
+    Confirmation(String),
+    Unidentified,
     Tui,
     Delegate,
 }
@@ -292,13 +308,17 @@ impl ReviewPresentation {
     fn for_context(context: &Object, tui_available: bool) -> Result<Self> {
         let mode = context.get::<String>("mode")?;
         match mode.as_deref() {
-            Some("rpc") => Ok(Self::Confirmation),
+            Some("rpc") => Ok(Self::confirmation(context)),
             Some("tui") => match Self::confirm_only(context, true)? {
                 Self::Delegate if tui_available => Ok(Self::Tui),
                 presentation => Ok(presentation),
             },
             _ => Self::confirm_only(context, false),
         }
+    }
+
+    fn confirmation(context: &Object) -> Self {
+        ScopedPi::session_id(context).map_or(Self::Unidentified, Self::Confirmation)
     }
 
     fn confirm_only(context: &Object, is_tui: bool) -> Result<Self> {
@@ -315,7 +335,9 @@ impl ReviewPresentation {
             return Ok(Self::Delegate);
         }
         match ui.get::<Unknown>("confirm")? {
-            Some(confirm) if confirm.get_type()? == ValueType::Function => Ok(Self::Confirmation),
+            Some(confirm) if confirm.get_type()? == ValueType::Function => {
+                Ok(Self::confirmation(context))
+            }
             _ => Ok(Self::Delegate),
         }
     }
@@ -396,9 +418,12 @@ impl PolicyWarning {
             return Ok(ToolDecision::Delegate);
         }
         match ReviewPresentation::for_context(context, tui_available)? {
-            ReviewPresentation::Confirmation => {
-                Ok(RpcReview::prepare_policy_warning(context, event, self)?
+            ReviewPresentation::Confirmation(session_id) => {
+                Ok(RpcReview::prepare_policy_warning(session_id, event, self)?
                     .map_or(ToolDecision::Delegate, ToolDecision::Rpc))
+            }
+            ReviewPresentation::Unidentified => {
+                Ok(ToolDecision::Deny(MISSING_REVIEW_SESSION.into()))
             }
             ReviewPresentation::Tui => Ok(review_id(event)?.map_or(ToolDecision::Delegate, |id| {
                 ToolDecision::Tui(TuiReview::Policy { id, warning: self })
