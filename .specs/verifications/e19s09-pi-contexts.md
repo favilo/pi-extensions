@@ -21,10 +21,20 @@ node scripts/smoke-permissions-contexts.mjs
 bash scripts/smoke-permissions-tui.sh
 ```
 
+## SDK dispatch
+
+`native-sdk-context.test.ts` dispatches a tool call through the real Pi SDK extension runner with `SessionManager.inMemory()`, no explicit mode, and the bundled Rust registration. It supplies no TypeScript compatibility authorizer and fails if the rich presenter is invoked.
+
+- Without UI bindings, the SDK supplies `mode: "print"`, `hasUI: false`, and the manager ID. Rust blocks without a prompt.
+- With a custom confirmation binding and no mode override, the SDK still supplies `mode: "print"`, now with `hasUI: true` and the ID of the supplied session manager. Rust presents one confirmation and settles its denial. The SDK host does not need to label itself RPC for this route.
+
+Run `node_modules/.bin/tsx --test extensions/tool-permissions/native-sdk-context.test.ts` after building the native bundle. This drives the runner's event dispatch, not a complete assistant turn or an SDK-supplied rich terminal component.
+
 ## Boundary and limits
 
 - Pi 1.8.0's `dist/core/extensions/runner.js` creates the callback context from the runner's session manager. `dist/core/session-manager.js` assigns an ID to new sessions, including in-memory sessions. The TUI and RPC bindings supply distinct UI contexts, while print and JSON bind without an interactive UI.
-- The result covers the supported CLI modes tested with this installation. It does not prove parity for embedders that provide custom SDK bindings, malformed native bridge contexts, or session teardown and replacement. The bundled missing-identity fixtures characterize the raw bridge, not a CLI mode.
+- The result covers the tested CLI modes and the SDK's unlabelled headless and confirmation routes. It does not prove parity for arbitrary rich SDK adapters, malformed native bridge contexts, or session teardown and replacement. The bundled missing-identity fixtures characterize the raw bridge, not a CLI or SDK runtime mode.
+- The repository's subagent SDK creates or receives a `SessionManager` and uses `noExtensions: true`; it does not register this presenter inside the child. Its separate parent authorization contract remains deferred to e24.
 - The TypeScript legacy review queue also requires a nonempty session ID. Its presence is not evidence that truly anonymous CLI requests can be reviewed. Do not synthesize an ID to remove the fallback. First verify the error and cancellation contracts for unsupported contexts and check any SDK callers that rely on the legacy adapter; then decide which contracts to keep before deleting the adapter or reverse hooks.
 
 No production permission behavior changed. The TOML and mixed-regex exceptions are out of scope for this check. Story traceability and story-tag coverage remain skipped under the user-directed waiver.

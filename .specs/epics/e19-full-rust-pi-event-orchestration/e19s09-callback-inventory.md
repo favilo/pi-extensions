@@ -15,7 +15,9 @@ boundary.
   path. The no-session presenter still receives the legacy request. The
   [Pi 1.8.0 CLI context audit](../../verifications/e19s09-pi-contexts.md)
   found a session-manager ID in all four CLI modes, including `--no-session`.
-  This does not establish the contract for custom SDK or raw bridge callers.
+  The SDK runner also keeps a session-manager ID and settles headless and
+  confirmation-only requests with no explicit mode in Rust. Arbitrary rich SDK
+  adapters and raw bridge callers are not covered by this evidence.
 - **Pi/TUI primitives.** Rust calls Pi's theme through `pi_api::ThemeText` and
   draws transcript text through `pi_api::TextRenderer`. For activated inline
   previews Rust opens and toggles Pi tool cards through `ToolExpansion`.

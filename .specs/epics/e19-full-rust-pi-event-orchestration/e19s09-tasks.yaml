@@ -193,8 +193,14 @@ tasks:
       passed on this change. The [Pi CLI context audit](../../verifications/e19s09-pi-contexts.md)
       observed a session-manager ID in all four tool-call modes (including
       --no-session). The installed TUI and print/JSON/RPC smokes and npm run
-      check passed. Custom SDK and raw bridge contexts remain outside this proof.
-      The queued-edit smoke and per-tool rendering audit are deferred
+      check passed. The real SDK runner also supplied a manager ID with no mode
+      override; bundled Rust settled headless and confirm-only calls without a
+      TypeScript authorizer or rich presenter. Both SDK tests and npm run check
+      passed. The full suite passed on retry (47 Rust and 519 TypeScript,
+      1 skipped) after the known background-Bash cancellation timing failure.
+      Arbitrary rich SDK adapters and raw bridge contexts remain outside this
+      proof. The queued-edit smoke and
+      per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
