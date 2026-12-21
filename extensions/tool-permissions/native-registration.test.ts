@@ -558,6 +558,29 @@ for (const [mode, warning] of [
   });
 }
 
+for (const [mode, ui] of [
+  [undefined, undefined],
+  [
+    "print",
+    { custom: () => assert.fail("non-TUI review must not use custom UI") },
+  ],
+  ["json", { confirm: true }],
+] as const) {
+  test(`A ${mode ?? "mode-less"} permission context without callable confirmation blocks without delegation`, async (t) => {
+    const fixture = createExportFixture(t);
+    assert.deepEqual(
+      await fixture.bash("printf fixture-command", { mode, hasUI: true, ui }),
+      {
+        result: {
+          block: true,
+          reason: "Permission confirmation is unavailable.",
+        },
+        delegated: false,
+      },
+    );
+  });
+}
+
 test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
   let activation: unknown;
   const placements: unknown[] = [];
