@@ -68,9 +68,7 @@ impl BashReview {
                     RpcReview::prepare_bash(session_id, self)
                         .map_or(ToolDecision::Delegate, ToolDecision::Rpc)
                 }
-                ReviewPresentation::Unidentified => {
-                    ToolDecision::Deny(MISSING_REVIEW_SESSION.into())
-                }
+                ReviewPresentation::Unavailable(reason) => reason.deny(),
                 ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Bash(self)),
                 ReviewPresentation::Delegate => ToolDecision::Delegate,
             },
@@ -95,9 +93,7 @@ impl CustomReview {
                     RpcReview::prepare_custom(session_id, self)
                         .map_or(ToolDecision::Delegate, ToolDecision::Rpc)
                 }
-                ReviewPresentation::Unidentified => {
-                    ToolDecision::Deny(MISSING_REVIEW_SESSION.into())
-                }
+                ReviewPresentation::Unavailable(reason) => reason.deny(),
                 ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Custom(self)),
                 ReviewPresentation::Delegate => ToolDecision::Delegate,
             },
@@ -288,9 +284,7 @@ impl DestinationReview {
                 Ok(RpcReview::prepare(session_id, self)
                     .map_or(ToolDecision::Delegate, ToolDecision::Rpc))
             }
-            ReviewPresentation::Unidentified => {
-                Ok(ToolDecision::Deny(MISSING_REVIEW_SESSION.into()))
-            }
+            ReviewPresentation::Unavailable(reason) => Ok(reason.deny()),
             ReviewPresentation::Tui => Ok(ToolDecision::Tui(TuiReview::Destination(self))),
             ReviewPresentation::Delegate => Ok(ToolDecision::Delegate),
         }
@@ -299,9 +293,23 @@ impl DestinationReview {
 
 enum ReviewPresentation {
     Confirmation(String),
-    Unidentified,
+    Unavailable(ConfirmationUnavailable),
     Tui,
     Delegate,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ConfirmationUnavailable {
+    #[error("{}", MISSING_REVIEW_SESSION)]
+    MissingSession,
+    #[error("Permission confirmation is unavailable.")]
+    MissingUi,
+}
+
+impl ConfirmationUnavailable {
+    fn deny(&self) -> ToolDecision {
+        ToolDecision::Deny(self.to_string().into())
+    }
 }
 
 impl ReviewPresentation {
@@ -313,12 +321,20 @@ impl ReviewPresentation {
                 Self::Delegate if tui_available => Ok(Self::Tui),
                 presentation => Ok(presentation),
             },
-            _ => Self::confirm_only(context, false),
+            // Outside TUI/RPC the compatibility presenter only uses ui.confirm,
+            // so a context without that method cannot gain a presentation there.
+            _ => match Self::confirm_only(context, false)? {
+                Self::Delegate => Ok(Self::Unavailable(ConfirmationUnavailable::MissingUi)),
+                presentation => Ok(presentation),
+            },
         }
     }
 
     fn confirmation(context: &Object) -> Self {
-        ScopedPi::session_id(context).map_or(Self::Unidentified, Self::Confirmation)
+        ScopedPi::session_id(context).map_or(
+            Self::Unavailable(ConfirmationUnavailable::MissingSession),
+            Self::Confirmation,
+        )
     }
 
     fn confirm_only(context: &Object, is_tui: bool) -> Result<Self> {
@@ -422,9 +438,7 @@ impl PolicyWarning {
                 Ok(RpcReview::prepare_policy_warning(session_id, event, self)?
                     .map_or(ToolDecision::Delegate, ToolDecision::Rpc))
             }
-            ReviewPresentation::Unidentified => {
-                Ok(ToolDecision::Deny(MISSING_REVIEW_SESSION.into()))
-            }
+            ReviewPresentation::Unavailable(reason) => Ok(reason.deny()),
             ReviewPresentation::Tui => Ok(review_id(event)?.map_or(ToolDecision::Delegate, |id| {
                 ToolDecision::Tui(TuiReview::Policy { id, warning: self })
             })),
