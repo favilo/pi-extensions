@@ -12,7 +12,10 @@ boundary.
   The activated presenter receives a display-only payload: title, body, and any
   call reference, sticky header, or preview text chosen by Rust. Rule drafts,
   suggested patterns, Bash subcommands, and raw argument JSON do not cross this
-  path. The no-session presenter still receives the legacy request.
+  path. The no-session presenter still receives the legacy request. The
+  [Pi 1.8.0 CLI context audit](../../verifications/e19s09-pi-contexts.md)
+  found a session-manager ID in all four CLI modes, including `--no-session`.
+  This does not establish the contract for custom SDK or raw bridge callers.
 - **Pi/TUI primitives.** Rust calls Pi's theme through `pi_api::ThemeText` and
   draws transcript text through `pi_api::TextRenderer`. For activated inline
   previews Rust opens and toggles Pi tool cards through `ToolExpansion`.

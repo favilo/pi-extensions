@@ -3,7 +3,7 @@ import type {
   ExtensionAPI,
   ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
-import { realpathSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { Type } from "typebox";
@@ -135,7 +135,31 @@ function streamQueuedBash(stream: Stream, message: DoneEvent["message"]): void {
   }
 }
 
+function recordToolContext(pi: ExtensionAPI, path: string) {
+  let recorded = false;
+  pi.on("tool_call", (_event, ctx) => {
+    if (recorded) return;
+    recorded = true;
+    writeFileSync(
+      path,
+      JSON.stringify({
+        mode: ctx.mode,
+        hasUI: ctx.hasUI,
+        hasDirectSessionId:
+          "sessionId" in ctx &&
+          typeof ctx.sessionId === "string" &&
+          ctx.sessionId.length > 0,
+        hasManagerSessionId: Boolean(ctx.sessionManager?.getSessionId()),
+        hasConfirm: typeof ctx.ui.confirm === "function",
+        hasCustom: typeof ctx.ui.custom === "function",
+      }),
+    );
+  });
+}
+
 export default function fixture(pi: ExtensionAPI) {
+  const probe = process.env.PI_PERMISSION_CONTEXT_PROBE;
+  if (probe) recordToolContext(pi, probe);
   const manual = process.env.PI_SMOKE_USE_CONFIGURED_EXTENSIONS === "1";
   if (manual) {
     pi.on("session_start", () => {

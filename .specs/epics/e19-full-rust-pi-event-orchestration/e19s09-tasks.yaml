@@ -190,8 +190,11 @@ tasks:
       (RED 1b50043b). No-session requests keep the legacy payload. Strict
       Clippy, all 120 bundled registration tests, npm run check, the full suite
       (47 Rust and 517 TypeScript passed, 1 skipped), and all three Pi smokes
-      passed on this change. The queued-edit smoke and per-tool rendering audit
-      are deferred
+      passed on this change. The [Pi CLI context audit](../../verifications/e19s09-pi-contexts.md)
+      observed a session-manager ID in all four tool-call modes (including
+      --no-session). The installed TUI and print/JSON/RPC smokes and npm run
+      check passed. Custom SDK and raw bridge contexts remain outside this proof.
+      The queued-edit smoke and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass

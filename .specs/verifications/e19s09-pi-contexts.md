@@ -1,0 +1,30 @@
+# e19s09: Pi permission contexts
+
+**Finding:** Pi CLI 1.8.0 supplied a nonempty `sessionManager.getSessionId()` in all four measured `tool_call` contexts, including with `--no-session`. That flag does not make a tool call anonymous. None of the measured contexts supplied a direct `ctx.sessionId`.
+
+## Live evidence
+
+The offline fixture recorded only mode and capability booleans. It did not record the session ID or the tool input. Each run used a scratch project and agent directory.
+
+| CLI mode                | `ctx.mode` | `hasUI` | Session manager ID | Presentation observed                               |
+| ----------------------- | ---------- | ------- | ------------------ | --------------------------------------------------- |
+| Interactive             | `tui`      | Yes     | Present            | Full Bash review; denied with Ctrl+D                |
+| RPC                     | `rpc`      | Yes     | Present            | One RPC confirm; denial returned and audited        |
+| Text (`--mode text -p`) | `print`    | No      | Present            | No approval; custom call audited as `deny_no_ui`    |
+| JSON (`--mode json -p`) | `json`     | No      | Present            | Explicit block; custom call audited as `deny_no_ui` |
+
+`confirm` and `custom` were callable properties in every mode. This is not a capability test: Pi RPC's `custom` is a stub and the headless runner exposes no-op UI methods. Use `hasUI` and `mode` to interpret the UI, not `typeof ctx.ui.custom` alone.
+
+```sh
+npm run build:native
+node scripts/smoke-permissions-contexts.mjs
+bash scripts/smoke-permissions-tui.sh
+```
+
+## Boundary and limits
+
+- Pi 1.8.0's `dist/core/extensions/runner.js` creates the callback context from the runner's session manager. `dist/core/session-manager.js` assigns an ID to new sessions, including in-memory sessions. The TUI and RPC bindings supply distinct UI contexts, while print and JSON bind without an interactive UI.
+- The result covers the supported CLI modes tested with this installation. It does not prove parity for embedders that provide custom SDK bindings, malformed native bridge contexts, or session teardown and replacement. The bundled missing-identity fixtures characterize the raw bridge, not a CLI mode.
+- The TypeScript legacy review queue also requires a nonempty session ID. Its presence is not evidence that truly anonymous CLI requests can be reviewed. Do not synthesize an ID to remove the fallback. First verify the error and cancellation contracts for unsupported contexts and check any SDK callers that rely on the legacy adapter; then decide which contracts to keep before deleting the adapter or reverse hooks.
+
+No production permission behavior changed. The TOML and mixed-regex exceptions are out of scope for this check. Story traceability and story-tag coverage remain skipped under the user-directed waiver.

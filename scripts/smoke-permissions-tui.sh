@@ -32,6 +32,7 @@ tui_start --rows 60 --cwd "$scratch/project" \
   --env PI_OFFLINE=1 --env "VISUAL=$scratch/editor" \
   --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
   --env PI_TOOL_PERMISSIONS_NATIVE_DISABLE=0 \
+  --env "PI_PERMISSION_CONTEXT_PROBE=$scratch/context.json" \
   --env "NODE_OPTIONS=${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-import-meta-resolve" \
   "$pi_bin" -- \
   --no-session --no-extensions --no-skills \
@@ -63,6 +64,8 @@ wait_for --stable
 submit 'Review the fixture command'
 wait_for 'Allow bash command?'
 wait_for SMOKE_PREVIEW
+jq -ce 'select(.mode == "tui" and .hasUI and .hasManagerSessionId and .hasConfirm and .hasCustom)' \
+  "$scratch/context.json"
 assert_preview_copies 2
 press Ctrl+O
 wait_for '13 lines'
