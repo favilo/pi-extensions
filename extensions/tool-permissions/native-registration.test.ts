@@ -847,7 +847,10 @@ test(
 
     abort.abort();
     assert.deepEqual(await pending, {
-      result: { block: true, reason: "User denied bash command." },
+      result: {
+        block: true,
+        reason: "Permission review for bash was cancelled.",
+      },
       delegated: false,
     });
     assert.equal(activation.signal.aborted, true);
@@ -1429,14 +1432,17 @@ test("Rust offers a one-time TUI warning for an invalid Bash policy", async (t) 
   assert.equal(record.path, policy);
 });
 
-for (const [kind, denial] of [
+for (const [kind, cancellation] of [
   [
     "policy warning",
-    "Tool call blocked because the permission policy could not be read.",
+    "Permission policy warning was cancelled. The policy could not be read.",
   ],
-  ["Bash review", "User denied bash command."],
-  ["path review", "User denied external read path."],
-  ["custom review", "User denied mcp__fixture__lookup."],
+  ["Bash review", "Permission review for bash was cancelled."],
+  ["path review", "Permission review for read was cancelled."],
+  [
+    "custom review",
+    "Permission review for mcp__fixture__lookup was cancelled.",
+  ],
 ] as const) {
   test(
     `Rust cancels a queued ${kind} without showing it`,
@@ -1496,14 +1502,16 @@ for (const [kind, denial] of [
       const queued = call("second", abort.signal);
       abort.abort();
       const cancelled = await queued;
+      const cancellationAudit = fixture.readAudit();
       approveFirst();
 
       assert.deepEqual(await first, { result: undefined, delegated: false });
       assert.equal(presentations, 1);
       assert.deepEqual(cancelled, {
-        result: { block: true, reason: denial },
+        result: { block: true, reason: cancellation },
         delegated: false,
       });
+      assert.equal(cancellationAudit.decision, "cancel");
       assert.deepEqual(await call("third"), {
         result: undefined,
         delegated: false,
@@ -2239,7 +2247,10 @@ test(
     parent.abort();
 
     assert.deepEqual(await exported, {
-      result: { block: true, reason: "User denied write." },
+      result: {
+        block: true,
+        reason: "Permission review for write was cancelled.",
+      },
       delegated: false,
       path: fixture.expectedPath,
     });
