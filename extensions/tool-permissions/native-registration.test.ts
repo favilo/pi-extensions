@@ -519,6 +519,45 @@ test("An anonymous raw bridge call cannot approve a registered rich review", asy
   assert.equal(presented, false);
 });
 
+for (const [mode, warning] of [
+  ["rpc", false],
+  ["tui", false],
+  ["print", false],
+  ["rpc", true],
+] as const) {
+  test(`Anonymous ${mode} ${warning ? "policy-warning" : "permission"} confirmation blocks without delegation`, async (t) => {
+    const fixture = createExportFixture(t);
+    if (warning) {
+      writeFileSync(
+        join(fixture.root, "permissions.toml"),
+        "[permissions.bash]\nallow = [{ command = '[' }]\n",
+      );
+    }
+    let confirmations = 0;
+    assert.deepEqual(
+      await fixture.bash("printf fixture-command", {
+        mode,
+        hasUI: true,
+        sessionManager: undefined,
+        ui: {
+          async confirm() {
+            confirmations++;
+            return true;
+          },
+        },
+      }),
+      {
+        result: {
+          block: true,
+          reason: "Permission prompt session identity is unavailable.",
+        },
+        delegated: false,
+      },
+    );
+    assert.equal(confirmations, 0);
+  });
+}
+
 test("Rust supplies queued rich reviews with invocation-bound interaction and preview registration", async (t) => {
   let activation: unknown;
   const placements: unknown[] = [];
