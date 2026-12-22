@@ -1284,6 +1284,59 @@ allow = [{}]
   }
 });
 
+test("production read-family calls enforce regress on their canonical path", async (t) => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pi-read-regress-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  writeFileSync(
+    join(agentDir, "permissions.toml"),
+    `
+[permissions.read]
+deny = [{ path = '^/.*/..[.]txt$' }]
+allow = [{}]
+`,
+  );
+  writeFileSync(join(agentDir, "😀.txt"), "fixture");
+  const handlers = new Map<
+    string,
+    (event: unknown, context: unknown) => unknown
+  >();
+  try {
+    const { default: policy } = await import(
+      `./index.ts?read-regress=${encodeURIComponent(agentDir)}`
+    );
+    policy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: agentDir, hasUI: false, mode: "json" };
+    for (const tool of ["read", "grep", "find", "ls"]) {
+      const input = { path: "😀.txt" };
+      assert.deepEqual(
+        await call(
+          { toolName: tool, toolCallId: `regress-${tool}`, input },
+          context,
+        ),
+        {
+          block: true,
+          reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+        },
+        tool,
+      );
+      assert.equal(input.path, join(realpathSync(agentDir), "😀.txt"));
+    }
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  }
+});
+
 test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
   initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
