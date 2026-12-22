@@ -1,5 +1,6 @@
 use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistrationResponse};
 use crate::interactive::preview::SessionPreviews;
+use crate::regress_worker::{PolicySource, ScopedPolicyOutcome};
 use crate::tool_call::{
     AuthorizationRoute, ResultState, ToolCallId, ToolDecision, custom, export, path,
     review::TuiPresenter,
@@ -236,7 +237,7 @@ type AuthorizationArgs = FnArgs<(Unknown<'static>, Unknown<'static>)>;
 type Authorizer = FunctionRef<AuthorizationArgs, Unknown<'static>>;
 #[napi(object, object_from_js = false)]
 pub struct PolicyWorkerRequest {
-    pub sources: Vec<String>,
+    pub sources: Vec<PolicySource>,
     pub tool: String,
     pub input: Unknown<'static>,
     pub signal: Option<Object<'static>>,
@@ -246,7 +247,7 @@ type PolicyWorkerPromise = PromiseRaw<'static, PolicyWorkerReply>;
 
 #[napi(object)]
 pub struct PolicyWorkerReply {
-    pub decision: Option<crate::contract::PermissionDecision>,
+    pub outcome: Option<ScopedPolicyOutcome>,
 }
 
 struct ToolAuthorization {
@@ -436,7 +437,7 @@ impl ToolAuthorization {
             Err(_) => return failed(),
         };
         let request = PolicyWorkerRequest {
-            sources: std::mem::take(&mut policy.sources),
+            sources: policy.take_sources(),
             tool: policy.name.clone(),
             input: event.get_named_property("input")?,
             signal: context.get("signal")?,
@@ -465,7 +466,7 @@ impl ToolAuthorization {
                 &authorization.node,
                 &event,
                 &context,
-                reply.decision,
+                reply.outcome.as_ref(),
                 authorization.tui.is_some(),
             )?;
             let pending = authorization.present(
@@ -480,8 +481,8 @@ impl ToolAuthorization {
                 Ok,
             )
         })?;
-        let pending = pending
-            .catch(|_: CallbackContext<Unknown>| Ok(PolicyWorkerReply { decision: None }))?;
+        let pending =
+            pending.catch(|_: CallbackContext<Unknown>| Ok(PolicyWorkerReply { outcome: None }))?;
         let then: Function<Function<PolicyWorkerReply, PendingToolCall>, PendingToolCall> =
             pending.get_named_property("then")?;
         let result = then.apply(pending, resume.bind(call)?)?;

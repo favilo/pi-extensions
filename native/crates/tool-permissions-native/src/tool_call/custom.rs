@@ -3,13 +3,14 @@
 use super::{
     ToolDecision, argument_snapshot,
     review::{CustomReview, review_id},
-    scope::{PolicyError, Scope, ScopedDecision},
+    scope::{PolicyError, PolicySnapshot, Scope, ScopedDecision},
 };
 use crate::{
     audit::storage::append_permission_record,
     contract::PermissionDecision,
     lifecycle_callbacks::yolo_mode_enabled,
     policy::{ArgumentPolicy, decision_for_arguments},
+    regress_worker::{PolicySource, ScopedPolicyOutcome},
 };
 use napi::{
     Env, JsValue, Result, ValueType,
@@ -104,7 +105,7 @@ pub(crate) const WORKER_FAILURE: &str = "Could not complete permission policy ev
 pub(crate) struct WorkerPolicy {
     pub(crate) name: String,
     pub(crate) cwd: String,
-    pub(crate) sources: Vec<String>,
+    snapshots: Vec<PolicySnapshot>,
 }
 
 impl WorkerPolicy {
@@ -123,13 +124,24 @@ impl WorkerPolicy {
         let cwd: String = context.get_named_property("cwd")?;
         let fs = node.file_system();
         let scoped_cwd = fs.realpath(&env, &cwd)?;
-        let sources = Scope {
+        let snapshots = Scope {
             env: &env,
             fs,
             project,
         }
         .snapshots(&scoped_cwd)?;
-        Ok(Some(Self { name, cwd, sources }))
+        Ok(Some(Self {
+            name,
+            cwd,
+            snapshots,
+        }))
+    }
+
+    pub(crate) fn take_sources(&mut self) -> Vec<PolicySource> {
+        self.snapshots
+            .iter_mut()
+            .map(PolicySnapshot::take_source)
+            .collect()
     }
 
     pub(crate) fn settle(
@@ -138,10 +150,31 @@ impl WorkerPolicy {
         node: &NodeHost,
         event: &Object,
         context: &Object,
-        decision: Option<PermissionDecision>,
+        outcome: Option<&ScopedPolicyOutcome>,
         tui_available: bool,
     ) -> Result<ToolDecision> {
-        let Self { name, cwd, .. } = self;
+        let Self {
+            name,
+            cwd,
+            snapshots,
+        } = self;
+        let decision = match outcome {
+            Some(ScopedPolicyOutcome::Decision { decision }) => Some(*decision),
+            Some(ScopedPolicyOutcome::Diagnostic { index }) => {
+                if let Some(snapshot) = snapshots.into_iter().nth(*index as usize) {
+                    return snapshot.into_diagnostic().into_decision(
+                        env,
+                        node,
+                        event,
+                        context,
+                        cwd,
+                        tui_available,
+                    );
+                }
+                None
+            }
+            None => None,
+        };
         match decision {
             None => Ok(settle(
                 env,

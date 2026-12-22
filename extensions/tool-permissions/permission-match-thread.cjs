@@ -25,7 +25,8 @@ function evaluate(job) {
 try {
   parentPort.postMessage(evaluate(workerData));
 } catch (error) {
-  if (workerData.kind === "scoped_policy" || error?.code !== "InvalidArg") throw error;
+  if (workerData.kind === "scoped_policy" || error?.code !== "InvalidArg")
+    throw error;
   parentPort.postMessage(
     workerData.kind === "policy" ? "invalid_policy" : "invalid_pattern",
   );

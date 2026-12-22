@@ -3,6 +3,10 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { NativeNodeHost } from "./node-host.ts";
+import type {
+  ScopedPolicyOutcome,
+  ScopedPolicyRequest,
+} from "./permission-match-worker.ts";
 import type { PermissionContext, PermissionResult } from "./index.ts";
 import type { PromptInteraction } from "./native-prompt-queue.ts";
 import type { NativeProjectConfig } from "./pi-project-config.ts";
@@ -59,16 +63,11 @@ export type NativeReviewIntent = Pick<
   "decision" | "steering"
 >;
 
-type NativePolicyWorkerRequest = {
-  sources: string[];
-  tool: string;
-  input: unknown;
-  signal?: AbortSignal;
-};
+type NativePolicyWorkerRequest = ScopedPolicyRequest & { signal?: AbortSignal };
 
 export type NativeRegistrationBridge = {
   evaluatePolicy?(request: NativePolicyWorkerRequest): Promise<{
-    decision?: "allow" | "deny" | "ask";
+    outcome?: ScopedPolicyOutcome;
   }>;
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;

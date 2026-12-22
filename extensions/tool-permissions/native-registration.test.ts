@@ -1360,21 +1360,18 @@ test("Rust settles scalar custom-tool arguments without the compatibility author
 
 test("a registered tool cannot fall through to YOLO when its policy worker times out", async (t) => {
   const tool = "mcp__fixture__lookup";
-  const { evaluatePermissionPolicy } =
+  const { evaluateScopedPolicies } =
     await import("./permission-match-worker.ts");
   let timeoutMs = 1;
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     yolo: true,
-    evaluatePolicy: async ({ sources: [source], tool, input, signal }) => {
-      assert.ok(source);
-      const decision = await evaluatePermissionPolicy(
-        { source, tool, input },
+    evaluatePolicy: async ({ sources, tool, input, signal }) => ({
+      outcome: await evaluateScopedPolicies(
+        { sources, tool, input },
         { timeoutMs, signal },
-      );
-      assert.notEqual(decision, "invalid_policy");
-      return { decision: decision === "invalid_policy" ? undefined : decision };
-    },
+      ),
+    }),
   });
   writeFileSync(
     join(fixture.root, "permissions.toml"),
@@ -1417,15 +1414,12 @@ test("the worker preserves project precedence and presents the reached user poli
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     trustProject: true,
-    evaluatePolicy: async ({ sources, tool, input, signal }) => {
-      const outcome = await evaluateScopedPolicies(
-        { sources: sources.map((source) => ({ source })), tool, input },
+    evaluatePolicy: async ({ sources, tool, input, signal }) => ({
+      outcome: await evaluateScopedPolicies(
+        { sources, tool, input },
         { timeoutMs: 5_000, signal },
-      );
-      return outcome.kind === "decision"
-        ? { decision: outcome.decision }
-        : { decision: undefined, diagnosticIndex: outcome.index };
-    },
+      ),
+    }),
     async presentPermissionReview(review) {
       reviews.push(review);
       return { decision: "deny" };
@@ -1457,6 +1451,18 @@ test("the worker preserves project precedence and presents the reached user poli
   const record = fixture.readAuditRecords().at(-1);
   assert.equal(record?.decision, "deny_policy_error");
   assert.equal(record?.path, userPolicy);
+
+  rmSync(userPolicy);
+  mkdirSync(userPolicy);
+  const unreadable = await fixture.callTool(tool, {}, context);
+  assert.equal(unreadable.delegated, false);
+  assert.deepEqual(unreadable.result, {
+    block: true,
+    reason:
+      "Tool call blocked because the permission policy could not be read.",
+  });
+  assert.equal(reviews.length, 2);
+  assert.equal(fixture.readAuditRecords().at(-1)?.path, userPolicy);
 });
 
 test("Rust applies custom-tool policy only to tools registered with Pi", async (t) => {
