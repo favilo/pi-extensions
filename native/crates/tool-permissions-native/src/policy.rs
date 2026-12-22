@@ -83,6 +83,8 @@ pub(crate) enum PatternError {
     Rust(#[from] regex::Error),
     #[error(transparent)]
     JavaScript(#[from] napi::Error),
+    #[error(transparent)]
+    EcmaScript(#[from] regress::Error),
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +182,25 @@ fn rules(
                 .collect()
         })
         .collect()
+}
+
+pub(crate) fn evaluate_in_worker(
+    env: Env,
+    source: &str,
+    tool: &str,
+    input: Unknown,
+) -> napi::Result<PermissionDecision> {
+    let mut permissions = decode_with_patterns(source, DecodeMode::Legacy, |pattern| {
+        crate::regress_worker::compile(pattern.encode_utf16())
+            .map(|_| ())
+            .map_err(PatternError::from)
+    })
+    .map_err(|_| napi::Error::new(napi::Status::InvalidArg, "Invalid permission policy"))?;
+    let Some(rules) = scoped_rules(&mut permissions, tool) else {
+        return Ok(PermissionDecision::Ask);
+    };
+    let arguments = LegacyInput::new(&env, input)?;
+    decide_rules(rules, |rule| arguments.matches_regress_rule(rule))
 }
 
 pub fn evaluate_permission(request: PermissionEvaluationRequest) -> EvaluateResponse {

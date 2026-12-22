@@ -49,6 +49,28 @@ pub fn match_permission_pattern_in_worker(
         .map_err(|_| napi::Error::new(napi::Status::InvalidArg, "Invalid permission pattern"))
 }
 
+/// Evaluate a complete scoped policy in the isolated worker.
+///
+/// # Errors
+/// Returns `InvalidArg` for invalid policy and a host error if arguments cannot be read.
+#[napi]
+pub fn evaluate_permission_policy_in_worker(
+    env: Env,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned policy source"
+    )]
+    source: String,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned tool name"
+    )]
+    tool: String,
+    input: napi::bindgen_prelude::Unknown,
+) -> Result<PermissionDecision> {
+    policy::evaluate_in_worker(env, &source, &tool, input)
+}
+
 pub(crate) const CONTRACT_VERSION: i64 = 1;
 
 #[napi_derive::module_init]

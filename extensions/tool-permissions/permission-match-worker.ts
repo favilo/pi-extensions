@@ -16,10 +16,7 @@ export class PermissionMatchError extends Error {
 }
 
 export type PermissionPolicyDecision =
-  | "allow"
-  | "deny"
-  | "ask"
-  | "invalid_policy";
+  "allow" | "deny" | "ask" | "invalid_policy";
 
 export type PermissionPolicyRequest = {
   source: string;
@@ -27,18 +24,43 @@ export type PermissionPolicyRequest = {
   input: unknown;
 };
 
-export async function evaluatePermissionPolicy(
-  _request: PermissionPolicyRequest,
-  _options: PermissionMatchOptions,
+type MatchJob =
+  | { kind: "pattern"; pattern: string; subject: string }
+  | ({ kind: "policy" } & PermissionPolicyRequest);
+
+export function evaluatePermissionPolicy(
+  request: PermissionPolicyRequest,
+  options: PermissionMatchOptions,
 ): Promise<PermissionPolicyDecision> {
-  throw new PermissionMatchError("worker_failure");
+  return runWorker(
+    { ...request, kind: "policy" },
+    options,
+    (value): value is PermissionPolicyDecision =>
+      value === "allow" ||
+      value === "deny" ||
+      value === "ask" ||
+      value === "invalid_policy",
+  );
 }
 
-export async function matchPermissionPattern(
+export function matchPermissionPattern(
   pattern: string,
   subject: string,
-  { timeoutMs, signal }: PermissionMatchOptions,
+  options: PermissionMatchOptions,
 ): Promise<PermissionMatch> {
+  return runWorker(
+    { kind: "pattern", pattern, subject },
+    options,
+    (value): value is PermissionMatch =>
+      value === "match" || value === "no_match" || value === "invalid_pattern",
+  );
+}
+
+async function runWorker<T>(
+  job: MatchJob,
+  { timeoutMs, signal }: PermissionMatchOptions,
+  isResult: (value: unknown) => value is T,
+): Promise<T> {
   if (signal?.aborted) throw new PermissionMatchError("cancelled");
   if (!(timeoutMs >= 1 && timeoutMs <= 2_147_483_647)) {
     throw new PermissionMatchError("timeout");
@@ -50,7 +72,7 @@ export async function matchPermissionPattern(
       worker = new Worker(
         new URL("./permission-match-thread.cjs", import.meta.url),
         {
-          workerData: { pattern, subject },
+          workerData: job,
           execArgv: [],
         },
       );
@@ -59,7 +81,7 @@ export async function matchPermissionPattern(
       return;
     }
     let settled = false;
-    const finish = (result: PermissionMatch | PermissionMatchError) => {
+    const finish = (result: T | PermissionMatchError) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -80,11 +102,7 @@ export async function matchPermissionPattern(
     worker.once("message", (result: unknown) => {
       if (signal?.aborted) return abort();
       if (performance.now() >= deadline) return timeout();
-      if (
-        result === "match" ||
-        result === "no_match" ||
-        result === "invalid_pattern"
-      ) {
+      if (isResult(result)) {
         finish(result);
       } else {
         failed();
