@@ -310,6 +310,12 @@ function createExportFixture(
     yolo?: boolean;
     compatibility?: boolean;
     registeredTools?: string[];
+    evaluatePolicy?: (
+      sources: string[],
+      tool: string,
+      input: unknown,
+      signal?: AbortSignal,
+    ) => unknown;
     fileSystem?: Partial<typeof nodeHost.fileSystem>;
     diffPreview?: {
       generate(before: string, after: string, contextLines: number): string;
@@ -360,6 +366,7 @@ function createExportFixture(
         },
       }),
       presentPermissionReview: options.presentPermissionReview,
+      evaluatePolicy: options.evaluatePolicy,
       textRenderer: options.preview
         ? { renderText: (text: string) => [text] }
         : undefined,
@@ -1350,6 +1357,40 @@ test("Rust settles scalar custom-tool arguments without the compatibility author
     result: {
       block: true,
       reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+    },
+    delegated: false,
+  });
+});
+
+test("a registered tool cannot fall through to YOLO when its policy worker times out", async (t) => {
+  const tool = "mcp__fixture__lookup";
+  const { evaluatePermissionPolicy } =
+    await import("./permission-match-worker.ts");
+  const fixture = createExportFixture(t, {
+    registeredTools: [tool],
+    yolo: true,
+    evaluatePolicy: async ([source], name, input, signal) => {
+      assert.ok(source);
+      return {
+        decision: await evaluatePermissionPolicy(
+          { source, tool: name, input },
+          { timeoutMs: 1, signal },
+        ),
+      };
+    },
+  });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    `
+[permissions.${tool}]
+deny = [{ query = '^..$' }]
+allow = [{}]
+`,
+  );
+  assert.deepEqual(await fixture.callTool(tool, { query: "😀" }), {
+    result: {
+      block: true,
+      reason: "Could not complete permission policy evaluation.",
     },
     delegated: false,
   });
