@@ -1388,10 +1388,9 @@ allow = [{}]
     },
     delegated: false,
   });
-  assert.equal(
-    fixture.readAuditRecords().at(-1)?.decision,
-    "deny_policy_worker",
-  );
+  const timeoutAudit = fixture.readAuditRecords().at(-1);
+  assert.equal(timeoutAudit?.decision, "deny_policy_worker");
+  assert.equal(timeoutAudit?.reason, "timeout");
   timeoutMs = 5_000;
   assert.deepEqual(await fixture.callTool(tool, { query: "😀" }), {
     result: {
