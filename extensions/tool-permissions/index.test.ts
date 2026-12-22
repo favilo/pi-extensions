@@ -1337,6 +1337,67 @@ allow = [{}]
   }
 });
 
+test("production mutation policy uses regress after write resolution and edit preflight", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-mutation-regress-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const project = join(directory, "project");
+  mkdirSync(project);
+  const target = join(project, "😀.txt");
+  writeFileSync(target, "before\n");
+  writeFileSync(
+    join(directory, "permissions.toml"),
+    `
+[permissions.write]
+deny = [{ path = '^/.*/..[.]txt$' }]
+allow = [{}]
+`,
+  );
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = directory;
+  try {
+    const handlers = new Map<
+      string,
+      (event: unknown, context: unknown) => unknown
+    >();
+    toolPermissionPolicy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: project, hasUI: false, mode: "json" };
+    for (const { tool, input } of [
+      { tool: "write", input: { path: "😀.txt", content: "after\n" } },
+      {
+        tool: "edit",
+        input: {
+          path: "😀.txt",
+          edits: [{ oldText: "before", newText: "after" }],
+        },
+      },
+    ]) {
+      assert.deepEqual(
+        await call(
+          { toolName: tool, toolCallId: `regress-${tool}`, input },
+          context,
+        ),
+        {
+          block: true,
+          reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+        },
+      );
+      assert.equal(input.path, join(realpathSync(project), "😀.txt"));
+      assert.equal(readFileSync(target, "utf8"), "before\n");
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  }
+});
+
 test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
   initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
