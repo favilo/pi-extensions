@@ -1232,6 +1232,58 @@ test("registered Pi MCP tools use regress code-unit matching in the production e
   }
 });
 
+test("production Bash policy applies regress to a denied subcommand before a catch-all allow", async (t) => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pi-bash-regress-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  writeFileSync(
+    join(agentDir, "permissions.toml"),
+    `
+[permissions.bash]
+deny = [{ command = '^printf ..$' }]
+allow = [{}]
+`,
+  );
+  const handlers = new Map<
+    string,
+    (event: unknown, context: unknown) => unknown
+  >();
+  try {
+    const { default: policy } = await import(
+      `./index.ts?bash-regress=${encodeURIComponent(agentDir)}`
+    );
+    policy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: agentDir, hasUI: false, mode: "json" };
+    assert.deepEqual(
+      await call(
+        {
+          toolName: "bash",
+          toolCallId: "bash-batch",
+          input: { command: "printf first | printf 😀" },
+        },
+        context,
+      ),
+      {
+        block: true,
+        reason:
+          'Blocked bash command: subcommand "printf 😀" matches a configured deny rule.',
+      },
+    );
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  }
+});
+
 test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
   initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
