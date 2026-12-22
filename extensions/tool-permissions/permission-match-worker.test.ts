@@ -2,11 +2,32 @@ import "../test-support/forbid-fetch.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  evaluatePermissionPolicy,
   matchPermissionPattern,
   PermissionMatchError,
 } from "./permission-match-worker.ts";
 
 const budget = { timeoutMs: 5_000 };
+
+const policy = {
+  source: String.raw`
+[permissions.fixture]
+deny = [{ 'nested.query' = '^..$' }]
+allow = [{}]
+`,
+  tool: "fixture",
+};
+
+test("policy deadline fails before a deny can fall through to an allow", async () => {
+  const astral = { ...policy, input: { nested: { query: "😀" } } };
+  await assertMatchFailure(
+    evaluatePermissionPolicy(astral, { timeoutMs: 1 }),
+    "timeout",
+  );
+  assert.equal(await evaluatePermissionPolicy(astral, budget), "deny");
+  const scalar = { ...policy, input: { nested: { query: "a" } } };
+  assert.equal(await evaluatePermissionPolicy(scalar, budget), "allow");
+});
 
 async function assertMatchFailure(
   result: Promise<unknown>,
