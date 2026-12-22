@@ -68,7 +68,34 @@ pub fn evaluate_permission_policy_in_worker(
     tool: String,
     input: napi::bindgen_prelude::Unknown,
 ) -> Result<PermissionDecision> {
-    policy::evaluate_in_worker(env, &source, &tool, input)
+    policy::evaluate_in_worker(env, &source, &tool, input).map_err(|error| match error {
+        policy::WorkerPolicyError::Invalid(_) => {
+            Error::new(napi::Status::InvalidArg, "Invalid permission policy")
+        }
+        policy::WorkerPolicyError::Host(error) => error,
+    })
+}
+
+/// Evaluate ordered project and user policy snapshots within a single worker job.
+///
+/// # Errors
+/// Returns a host error if the input cannot be evaluated or a scope index cannot be represented.
+#[napi]
+pub fn evaluate_scoped_policies_in_worker(
+    env: Env,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes owned policy sources"
+    )]
+    sources: Vec<regress_worker::PolicySource>,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned tool name"
+    )]
+    tool: String,
+    input: napi::bindgen_prelude::Unknown,
+) -> Result<regress_worker::ScopedPolicyOutcome> {
+    regress_worker::evaluate_scopes(env, &sources, &tool, input)
 }
 
 pub(crate) const CONTRACT_VERSION: i64 = 1;

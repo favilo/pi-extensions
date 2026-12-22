@@ -1,5 +1,10 @@
 //! ECMAScript code-unit matching, called from the isolated matcher worker.
 
+use crate::{
+    contract::PermissionDecision,
+    policy::{self, WorkerPolicyError},
+};
+use napi::{Env, bindgen_prelude::Unknown};
 use napi_derive::napi;
 use regress::Regex;
 
@@ -19,6 +24,46 @@ pub(crate) fn match_pattern(
     } else {
         MatchOutcome::NoMatch
     })
+}
+
+#[napi(object)]
+pub struct PolicySource {
+    pub source: Option<String>,
+}
+
+#[napi(discriminant = "kind", discriminant_case = "snake_case")]
+pub enum ScopedPolicyOutcome {
+    Decision { decision: PermissionDecision },
+    Diagnostic { index: u32 },
+}
+
+pub(crate) fn evaluate_scopes(
+    env: Env,
+    sources: &[PolicySource],
+    tool: &str,
+    input: Unknown,
+) -> napi::Result<ScopedPolicyOutcome> {
+    for (index, policy) in sources.iter().enumerate() {
+        let decision = match &policy.source {
+            Some(source) => policy::evaluate_in_worker(env, source, tool, input),
+            None => return diagnostic(index),
+        };
+        match decision {
+            Ok(PermissionDecision::Ask) => {}
+            Ok(decision) => return Ok(ScopedPolicyOutcome::Decision { decision }),
+            Err(WorkerPolicyError::Invalid(_)) => return diagnostic(index),
+            Err(WorkerPolicyError::Host(error)) => return Err(error),
+        }
+    }
+    Ok(ScopedPolicyOutcome::Decision {
+        decision: PermissionDecision::Ask,
+    })
+}
+
+fn diagnostic(index: usize) -> napi::Result<ScopedPolicyOutcome> {
+    let index = u32::try_from(index)
+        .map_err(|_| napi::Error::from_reason("Policy scope index is out of range"))?;
+    Ok(ScopedPolicyOutcome::Diagnostic { index })
 }
 
 pub(crate) fn compile(pattern: impl Iterator<Item = u16> + Clone) -> Result<Regex, regress::Error> {

@@ -184,23 +184,32 @@ fn rules(
         .collect()
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WorkerPolicyError {
+    #[error(transparent)]
+    Invalid(#[from] PolicyDecodeError),
+    #[error(transparent)]
+    Host(#[from] napi::Error),
+}
+
 pub(crate) fn evaluate_in_worker(
     env: Env,
     source: &str,
     tool: &str,
     input: Unknown,
-) -> napi::Result<PermissionDecision> {
+) -> Result<PermissionDecision, WorkerPolicyError> {
     let mut permissions = decode_with_patterns(source, DecodeMode::Legacy, |pattern| {
         crate::regress_worker::compile(pattern.encode_utf16())
             .map(|_| ())
             .map_err(PatternError::from)
-    })
-    .map_err(|_| napi::Error::new(napi::Status::InvalidArg, "Invalid permission policy"))?;
+    })?;
     let Some(rules) = scoped_rules(&mut permissions, tool) else {
         return Ok(PermissionDecision::Ask);
     };
     let arguments = LegacyInput::new(&env, input)?;
-    decide_rules(rules, |rule| arguments.matches_regress_rule(rule))
+    Ok(decide_rules(rules, |rule| {
+        arguments.matches_regress_rule(rule)
+    })?)
 }
 
 pub fn evaluate_permission(request: PermissionEvaluationRequest) -> EvaluateResponse {

@@ -34,16 +34,40 @@ export type ScopedPolicyOutcome =
   | { kind: "decision"; decision: "allow" | "deny" | "ask" }
   | { kind: "diagnostic"; index: number };
 
-export async function evaluateScopedPolicies(
-  _request: ScopedPolicyRequest,
-  _options: PermissionMatchOptions,
+export function evaluateScopedPolicies(
+  request: ScopedPolicyRequest,
+  options: PermissionMatchOptions,
 ): Promise<ScopedPolicyOutcome> {
-  throw new PermissionMatchError("worker_failure");
+  return runWorker(
+    { ...request, kind: "scoped_policy" },
+    options,
+    isScopedOutcome,
+  );
+}
+
+function isScopedOutcome(value: unknown): value is ScopedPolicyOutcome {
+  if (typeof value !== "object" || value === null || !("kind" in value))
+    return false;
+  if (value.kind === "decision" && "decision" in value) {
+    return (
+      value.decision === "allow" ||
+      value.decision === "deny" ||
+      value.decision === "ask"
+    );
+  }
+  return (
+    value.kind === "diagnostic" &&
+    "index" in value &&
+    typeof value.index === "number" &&
+    Number.isSafeInteger(value.index) &&
+    value.index >= 0
+  );
 }
 
 type MatchJob =
   | { kind: "pattern"; pattern: string; subject: string }
-  | ({ kind: "policy" } & PermissionPolicyRequest);
+  | ({ kind: "policy" } & PermissionPolicyRequest)
+  | ({ kind: "scoped_policy" } & ScopedPolicyRequest);
 
 export function evaluatePermissionPolicy(
   request: PermissionPolicyRequest,
