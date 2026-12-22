@@ -8,6 +8,7 @@ mod path_trust;
 mod policy;
 mod prompt;
 mod registration;
+mod regress_worker;
 mod rule_save;
 mod sample_callback;
 mod tool_call;
@@ -26,6 +27,27 @@ use napi::bindgen_prelude::{FnArgs, FunctionRef, Promise, PromiseRaw};
 use napi::{Env, Error, Result};
 use napi_derive::napi;
 use pi_api::{NodeHost, NodePathHost};
+
+/// Match a permission pattern inside the isolated worker.
+///
+/// # Errors
+/// Returns `InvalidArg` if the regex pattern cannot be compiled.
+#[napi]
+pub fn match_permission_pattern_in_worker(
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned UTF-16 buffer"
+    )]
+    pattern: napi::bindgen_prelude::Utf16String,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned UTF-16 buffer"
+    )]
+    subject: napi::bindgen_prelude::Utf16String,
+) -> napi::Result<regress_worker::MatchOutcome> {
+    regress_worker::match_pattern(&pattern, &subject)
+        .map_err(|_| napi::Error::new(napi::Status::InvalidArg, "Invalid permission pattern"))
+}
 
 pub(crate) const CONTRACT_VERSION: i64 = 1;
 
