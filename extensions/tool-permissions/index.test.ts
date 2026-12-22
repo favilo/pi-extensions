@@ -1162,13 +1162,14 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
   }
 });
 
-test("normally registered Pi MCP tools pass through the tool_call permission boundary", async () => {
+test("registered Pi MCP tools use regress code-unit matching in the production entrypoint", async (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-mcp-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
   writeFileSync(
     join(agentDir, "permissions.toml"),
     stringifyToml({
       permissions: {
-        mcp__notion__notion_search: { allow: [], deny: [{ query: "secret" }] },
+        mcp__notion__notion_search: { allow: [{}], deny: [{ query: "^..$" }] },
       },
     }),
   );
@@ -1204,9 +1205,9 @@ test("normally registered Pi MCP tools pass through the tool_call permission bou
     const result = await handlers.get("tool_call")!(
       {
         toolName: "mcp__notion__notion_search",
-        input: { query: "secret roadmap" },
+        input: { query: "😀" },
       },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: agentDir, hasUI: false, mode: "json" },
     );
     assert.deepEqual(result, {
       block: true,
