@@ -6,7 +6,7 @@ use super::{
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
 use crate::interactive::preview::{PreviewCleanup, SessionPreviews, bind_placement};
-use crate::prompt::{PromptInteraction, QueuedPrompt, RegisteredRule};
+use crate::prompt::{CancellationCause, PromptInteraction, QueuedPrompt, RegisteredRule};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
 use napi::bindgen_prelude::{
@@ -242,34 +242,34 @@ impl TuiPresenter {
         let resolving = interaction.clone();
         let closing = interaction.clone();
         let cleanup = PreviewCleanup::default();
-        let pending = queue
-            .present(
-                &env,
-                context.get("signal")?,
-                active.clone(),
-                |signal| {
-                    let activation = self.activation(
-                        &env,
-                        signal,
-                        interaction.clone(),
-                        steering_target.clone(),
-                        prefer_pinned,
-                        cleanup.clone(),
-                    )?;
-                    bind_arguments(
-                        &present,
-                        FnArgs::from(((), review, context.to_unknown(), activation)),
-                    )?
-                    .create_ref()
-                },
-                move |outcome| outcome.queue_resolution(resolving.has_saved_approval()),
-            )?
-            .finally(move |env| {
-                closing.take_settlement();
-                // A Pi rendering error must not change the permission outcome.
-                let _ = cleanup.restore(env);
-                Ok(())
-            })?;
+        let mut queued = queue.present(
+            &env,
+            context.get("signal")?,
+            active.clone(),
+            |signal| {
+                let activation = self.activation(
+                    &env,
+                    signal,
+                    interaction.clone(),
+                    steering_target.clone(),
+                    prefer_pinned,
+                    cleanup.clone(),
+                )?;
+                bind_arguments(
+                    &present,
+                    FnArgs::from(((), review, context.to_unknown(), activation)),
+                )?
+                .create_ref()
+            },
+            move |outcome| outcome.queue_resolution(resolving.has_saved_approval()),
+        )?;
+        let cancellation = queued.cancellation;
+        let pending = queued.result.finally(move |env| {
+            closing.take_settlement();
+            // A Pi rendering error must not change the permission outcome.
+            let _ = cleanup.restore(env);
+            Ok(())
+        })?;
         pending.then(move |reply| {
             let mut outcome = reply.value.unwrap_or(TuiOutcome {
                 allowed: Some(false),
@@ -290,14 +290,17 @@ impl TuiPresenter {
             if !active() {
                 return Ok(Some("Permission session is closed.".to_owned()));
             }
+            let cause = cancellation
+                .get()
+                .unwrap_or(CancellationCause::PresenterCancelled);
             let denial = match target {
                 ReviewTarget::Tool { cwd, subject } => {
-                    outcome.settle(reply.env, &node, &cwd, &subject)
+                    outcome.settle(reply.env, &node, &cwd, &subject, cause)
                 }
                 ReviewTarget::Policy(warning) => warning.settle(
                     reply.env,
                     &node,
-                    outcome.warning_outcome(),
+                    outcome.warning_outcome(cause),
                     outcome.steering.as_deref(),
                 ),
             };
@@ -356,10 +359,10 @@ impl TuiOutcome {
         PromptQueueResolution { decision, steering }
     }
 
-    fn warning_outcome(&self) -> WarningOutcome {
+    fn warning_outcome(&self, cause: CancellationCause) -> WarningOutcome {
         match (self.allowed, &self.decision, &self.pattern, self.scope) {
             (Some(true), ReviewDecision::AllowOnce, None, None) => WarningOutcome::AllowOnce,
-            (Some(false), ReviewDecision::Cancel, None, None) => WarningOutcome::Cancel,
+            (Some(false), ReviewDecision::Cancel, None, None) => WarningOutcome::Cancel(cause),
             _ => WarningOutcome::Deny,
         }
     }
@@ -370,6 +373,7 @@ impl TuiOutcome {
         node: &NodeHost,
         cwd: &str,
         subject: &ReviewedTarget,
+        cause: CancellationCause,
     ) -> Option<String> {
         let (allowed, label) = match (
             self.allowed,
@@ -397,9 +401,9 @@ impl TuiOutcome {
             line["pattern"] = pattern.into();
             line["scope"] = scope.as_str().into();
         }
-        if !matches!(self.decision, ReviewDecision::Cancel)
-            && let Some(steering) = &self.steering
-        {
+        if matches!(self.decision, ReviewDecision::Cancel) {
+            line["reason"] = cause.audit_reason().into();
+        } else if let Some(steering) = &self.steering {
             line["steering"] = steering.as_str().into();
         }
         crate::audit::storage::append_permission_record(env, node, line);

@@ -7,7 +7,7 @@ pub(crate) use rpc::RpcReview;
 pub(crate) use tui::{TuiPresenter, TuiReview};
 
 use super::{ToolCallId, ToolDecision};
-use crate::contract::PathTrustResponse;
+use crate::{contract::PathTrustResponse, prompt::CancellationCause};
 use napi::bindgen_prelude::{Object, Unknown};
 use napi::{Env, JsValue, Result, ValueType};
 use napi_derive::napi;
@@ -398,7 +398,7 @@ pub(super) enum WarningKind {
 pub(super) enum WarningOutcome {
     AllowOnce,
     Deny,
-    Cancel,
+    Cancel(CancellationCause),
 }
 
 pub(crate) struct PolicyWarning {
@@ -480,7 +480,7 @@ impl PolicyWarning {
             (WarningKind::ScopedPolicy, WarningOutcome::AllowOnce) => {
                 ("permissions", "allow_once_policy_warning", None)
             }
-            (WarningKind::ScopedPolicy, WarningOutcome::Cancel) => (
+            (WarningKind::ScopedPolicy, WarningOutcome::Cancel(_)) => (
                 "permissions",
                 "cancel",
                 Some(
@@ -502,7 +502,7 @@ impl PolicyWarning {
                 "deny",
                 Some(format!("User denied {}.", tool.name())),
             ),
-            (WarningKind::ReadPath(tool), WarningOutcome::Cancel) => {
+            (WarningKind::ReadPath(tool), WarningOutcome::Cancel(_)) => {
                 (tool.name(), "cancel", Some(cancelled_review(tool.name())))
             }
         };
@@ -510,7 +510,10 @@ impl PolicyWarning {
             "tool": tool, "decision": decision, "cwd": self.cwd, "path": self.path,
         });
         let denial = match (self.kind, outcome) {
-            (_, WarningOutcome::Cancel) => denial,
+            (_, WarningOutcome::Cancel(cause)) => {
+                line["reason"] = cause.audit_reason().into();
+                denial
+            }
             (WarningKind::ScopedPolicy, _) => {
                 if let Some(reason) = &denial {
                     line["reason"] = reason.as_str().into();

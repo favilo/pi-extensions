@@ -5,8 +5,7 @@ use super::{
     WarningOutcome, review_id,
 };
 use crate::audit::storage::append_permission_record;
-use crate::contract::PromptQueueDecision;
-use crate::prompt::QueuedConfirmation;
+use crate::prompt::{CancellationCause, QueuedConfirmation};
 use crate::tool_call::ToolCallId;
 use napi::bindgen_prelude::{JsObjectValue, Object, PromiseRaw};
 use napi::{Env, Result};
@@ -111,38 +110,43 @@ impl RpcReview {
     ) -> Result<PromiseRaw<'static, Option<String>>> {
         let ui = context.get_named_property("ui")?;
         let parent_signal = context.get("signal")?;
-        self.confirmation
-            .present(env, ui, parent_signal, active.clone())?
-            .then(move |reply| {
-                let confirmed = reply.value == Some(PromptQueueDecision::Allow) && active();
-                let denial = match self.target {
-                    ReviewTarget::Policy(warning) => {
-                        let outcome = match reply.value {
-                            Some(PromptQueueDecision::Allow) if confirmed => {
-                                WarningOutcome::AllowOnce
-                            }
-                            Some(PromptQueueDecision::Deny) if active() => WarningOutcome::Deny,
-                            _ => WarningOutcome::Cancel,
-                        };
-                        warning.settle(reply.env, &node, outcome, None)
+        let pending = self
+            .confirmation
+            .present(env, ui, parent_signal, active.clone())?;
+        let cancellation = pending.cancellation;
+        pending.result.then(move |reply| {
+            let outcome = match (reply.value, active()) {
+                (Some(true), true) => WarningOutcome::AllowOnce,
+                (Some(false), true) => WarningOutcome::Deny,
+                (_, false) => WarningOutcome::Cancel(
+                    cancellation
+                        .get()
+                        .filter(|cause| !matches!(cause, CancellationCause::UnverifiedSettlement))
+                        .unwrap_or(CancellationCause::SessionClosed),
+                ),
+                (None, true) => WarningOutcome::Cancel(
+                    cancellation
+                        .get()
+                        .unwrap_or(CancellationCause::UnverifiedSettlement),
+                ),
+            };
+            let denial = match self.target {
+                ReviewTarget::Policy(warning) => warning.settle(reply.env, &node, outcome, None),
+                ReviewTarget::Tool { cwd, subject } => {
+                    let (decision, blocked) = match outcome {
+                        WarningOutcome::AllowOnce => ("allow_once", None),
+                        WarningOutcome::Deny => ("deny", Some(subject.denial())),
+                        WarningOutcome::Cancel(_) => ("cancel", Some(subject.cancellation())),
+                    };
+                    let mut line = subject.audit_record(&cwd, decision);
+                    if let WarningOutcome::Cancel(cause) = outcome {
+                        line["reason"] = cause.audit_reason().into();
                     }
-                    ReviewTarget::Tool { cwd, subject } => {
-                        let (decision, blocked) = match reply.value {
-                            Some(PromptQueueDecision::Allow) if confirmed => ("allow_once", None),
-                            Some(PromptQueueDecision::Deny) if active() => {
-                                ("deny", Some(subject.denial()))
-                            }
-                            _ => ("cancel", Some(subject.cancellation())),
-                        };
-                        append_permission_record(
-                            reply.env,
-                            &node,
-                            subject.audit_record(&cwd, decision),
-                        );
-                        blocked
-                    }
-                };
-                Ok(denial)
-            })
+                    append_permission_record(reply.env, &node, line);
+                    blocked
+                }
+            };
+            Ok(denial)
+        })
     }
 }
