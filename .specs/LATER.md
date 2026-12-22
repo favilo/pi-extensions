@@ -62,3 +62,9 @@ Current distinction to verify: Bash can pin a separate **Active review** card;
 `edit` normally shows the diff in the original tool card with the companion
 renderer. The shared queue does not imply identical rendering.
 
+## Permissions editor improvements
+
+For Edit Only permissions editors, I want the regexes to be filled with the current
+pattern, and let the user delete the ones they don't care about.
+
+Also I want the cursor to be located on the pattern line for ease of editing

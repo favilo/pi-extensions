@@ -1,0 +1,10 @@
+# Bounded `regress` authorization
+
+Replace JavaScript `RegExp` and Rust `regex` in permission-rule evaluation with `regress` in ECMAScript UTF-16 code-unit mode. Other internal regexes need not change. A single engine avoids maintaining a second policy dialect. Do not combine this change with the permission reload bug.
+
+1. Prove a killable worker can load the real bundled WASM and run `regress`. Give it a deadline covering startup, compilation, and matching. Abort must settle promptly and terminate the worker; timeout, abort, trap, and transport failure are errors, not `NoMatch`. Test with real WASM and explicit abort, deadline, Unicode, and invalid pattern cases.
+2. Move whole per-scope rule evaluation into the worker, including validation. Take ordered policy and argument snapshots once; do not rerun evaluation against mutable input after an await. Keep scope precedence, authorization decisions, and UI ownership in Rust. Bind worker calls to the active invocation and session. Use one cumulative budget for evaluation across scopes and bound worker concurrency.
+3. Exercise the registered authorization path, including a terminal failure while evaluating a deny before an allow, malformed-policy diagnostics, ordering, user/project precedence, and review and save behavior. Budget exhaustion and worker failure must block before YOLO, policy-warning override, or TypeScript delegation. After cancellation, a fresh call must still work.
+4. Inventory intentional changes from current mixed-engine evaluation against the existing policy corpus. Remove the production host regex capability only after parity gates pass. Keep Node `RegExp` as a test oracle, not an authorization fallback.
+
+The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.
