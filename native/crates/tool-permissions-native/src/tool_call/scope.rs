@@ -154,6 +154,39 @@ impl Scope<'_> {
             .map(|decision| ScopedDecision::from_policy(decision, PolicyScope::User))
     }
 
+    pub(super) fn snapshots(&self, cwd: &str) -> napi::Result<Vec<String>> {
+        let mut sources = Vec::new();
+        if let Some(entry) = self
+            .project
+            .trust_entry(self.env, cwd)?
+            .filter(|entry| entry.decision)
+        {
+            let trusted = self.fs.realpath(self.env, &entry.path)?;
+            for directory in self.project_directories(cwd)? {
+                let config = self
+                    .fs
+                    .join(self.env, directory, self.project.config_dir_name())?;
+                let policy = self.fs.join(self.env, config, POLICY_FILE)?;
+                if !self.fs.exists(self.env, &policy)? {
+                    continue;
+                }
+                let policy = self.fs.realpath(self.env, &policy)?;
+                if self.is_inside(&policy, &trusted)?
+                    && let Some(source) = self.fs.read_file_if_exists(self.env, &policy, "utf8")?
+                {
+                    sources.push(source);
+                }
+            }
+        }
+        if let Some(source) =
+            self.fs
+                .read_file_if_exists(self.env, &self.user_policy_path()?, "utf8")?
+        {
+            sources.push(source);
+        }
+        Ok(sources)
+    }
+
     pub(super) fn user_policy_path(&self) -> napi::Result<String> {
         self.fs
             .join(self.env, self.project.agent_dir(self.env)?, POLICY_FILE)

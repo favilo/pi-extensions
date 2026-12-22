@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     audit::storage::append_permission_record,
+    contract::PermissionDecision,
     lifecycle_callbacks::yolo_mode_enabled,
     policy::{ArgumentPolicy, decision_for_arguments},
 };
@@ -84,6 +85,120 @@ pub(crate) fn authorize(
             Err(_) => return Ok(ToolDecision::Delegate),
         }
     }
+    unmatched(
+        env,
+        node,
+        CustomReviewRequest {
+            event,
+            context,
+            name,
+            cwd,
+            registered,
+            tui_available,
+        },
+    )
+}
+
+pub(crate) const WORKER_FAILURE: &str = "Could not complete permission policy evaluation.";
+
+pub(crate) struct WorkerPolicy {
+    pub(crate) name: String,
+    pub(crate) cwd: String,
+    pub(crate) sources: Vec<String>,
+}
+
+impl WorkerPolicy {
+    pub(crate) fn prepare(
+        env: Env,
+        node: &NodeHost,
+        project: &ProjectConfig,
+        catalog: &ToolCatalog,
+        event: &Object,
+        context: &Object,
+    ) -> Result<Option<Self>> {
+        let name: String = event.get_named_property("toolName")?;
+        if catalog.contains(&env, &name)? != Some(true) {
+            return Ok(None);
+        }
+        let cwd: String = context.get_named_property("cwd")?;
+        let fs = node.file_system();
+        let scoped_cwd = fs.realpath(&env, &cwd)?;
+        let sources = Scope {
+            env: &env,
+            fs,
+            project,
+        }
+        .snapshots(&scoped_cwd)?;
+        Ok(Some(Self { name, cwd, sources }))
+    }
+
+    pub(crate) fn settle(
+        self,
+        env: Env,
+        node: &NodeHost,
+        event: &Object,
+        context: &Object,
+        decision: Option<PermissionDecision>,
+        tui_available: bool,
+    ) -> Result<ToolDecision> {
+        let Self { name, cwd, .. } = self;
+        match decision {
+            None => Ok(settle(
+                env,
+                node,
+                &name,
+                &cwd,
+                "deny_policy_worker",
+                Some(WORKER_FAILURE.into()),
+            )),
+            Some(PermissionDecision::Allow) => {
+                Ok(settle(env, node, &name, &cwd, "allow_pattern", None))
+            }
+            Some(PermissionDecision::Deny) => {
+                let reason = format!("Blocked {name}: arguments match a configured deny rule.");
+                Ok(settle(env, node, &name, &cwd, "deny_pattern", Some(reason)))
+            }
+            Some(PermissionDecision::Ask) if yolo_mode_enabled(node, env)? => {
+                Ok(settle(env, node, &name, &cwd, "allow_pattern", None))
+            }
+            Some(PermissionDecision::Ask) => unmatched(
+                env,
+                node,
+                CustomReviewRequest {
+                    event,
+                    context,
+                    name,
+                    cwd,
+                    registered: true,
+                    tui_available,
+                },
+            ),
+        }
+    }
+}
+
+struct CustomReviewRequest<'call, 'js> {
+    event: &'call Object<'js>,
+    context: &'call Object<'js>,
+    name: String,
+    cwd: String,
+    registered: bool,
+    tui_available: bool,
+}
+
+fn unmatched(
+    env: Env,
+    node: &NodeHost,
+    review: CustomReviewRequest<'_, '_>,
+) -> Result<ToolDecision> {
+    let CustomReviewRequest {
+        event,
+        context,
+        name,
+        cwd,
+        registered,
+        tui_available,
+    } = review;
     match context.get::<bool>("hasUI")? {
         Some(false) => {}
         Some(true) => {

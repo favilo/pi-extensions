@@ -46,6 +46,7 @@ import { nodeHost } from "./node-host.ts";
 import {
   hasNativeRegistration,
   registerNativeToolPermissionsCallbacks,
+  type NativeRegistrationBridge,
   type NativeReviewActivation,
   type NativeReviewIntent,
 } from "./native-registration-loader.ts";
@@ -310,12 +311,7 @@ function createExportFixture(
     yolo?: boolean;
     compatibility?: boolean;
     registeredTools?: string[];
-    evaluatePolicy?: (
-      sources: string[],
-      tool: string,
-      input: unknown,
-      signal?: AbortSignal,
-    ) => unknown;
+    evaluatePolicy?: NativeRegistrationBridge["evaluatePolicy"];
     fileSystem?: Partial<typeof nodeHost.fileSystem>;
     diffPreview?: {
       generate(before: string, after: string, contextLines: number): string;
@@ -1366,17 +1362,18 @@ test("a registered tool cannot fall through to YOLO when its policy worker times
   const tool = "mcp__fixture__lookup";
   const { evaluatePermissionPolicy } =
     await import("./permission-match-worker.ts");
+  let timeoutMs = 1;
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     yolo: true,
-    evaluatePolicy: async ([source], name, input, signal) => {
+    evaluatePolicy: async ({ sources: [source], tool, input, signal }) => {
       assert.ok(source);
-      return {
-        decision: await evaluatePermissionPolicy(
-          { source, tool: name, input },
-          { timeoutMs: 1, signal },
-        ),
-      };
+      const decision = await evaluatePermissionPolicy(
+        { source, tool, input },
+        { timeoutMs, signal },
+      );
+      assert.notEqual(decision, "invalid_policy");
+      return { decision: decision === "invalid_policy" ? undefined : decision };
     },
   });
   writeFileSync(
@@ -1392,6 +1389,22 @@ allow = [{}]
       block: true,
       reason: "Could not complete permission policy evaluation.",
     },
+    delegated: false,
+  });
+  assert.equal(
+    fixture.readAuditRecords().at(-1)?.decision,
+    "deny_policy_worker",
+  );
+  timeoutMs = 5_000;
+  assert.deepEqual(await fixture.callTool(tool, { query: "😀" }), {
+    result: {
+      block: true,
+      reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+    },
+    delegated: false,
+  });
+  assert.deepEqual(await fixture.callTool(tool, { query: "a" }), {
+    result: undefined,
     delegated: false,
   });
 });

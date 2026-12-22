@@ -59,7 +59,17 @@ export type NativeReviewIntent = Pick<
   "decision" | "steering"
 >;
 
+type NativePolicyWorkerRequest = {
+  sources: string[];
+  tool: string;
+  input: unknown;
+  signal?: AbortSignal;
+};
+
 export type NativeRegistrationBridge = {
+  evaluatePolicy?(request: NativePolicyWorkerRequest): Promise<{
+    decision?: "allow" | "deny" | "ask";
+  }>;
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
   /** Temporary fallback for non-subagent calls Rust cannot settle. */

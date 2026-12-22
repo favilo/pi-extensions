@@ -1,7 +1,8 @@
 use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistrationResponse};
 use crate::interactive::preview::SessionPreviews;
 use crate::tool_call::{
-    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, export, path, review::TuiPresenter,
+    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, custom, export, path,
+    review::TuiPresenter,
 };
 use crate::{CONTRACT_VERSION, validate_nonce};
 use napi::bindgen_prelude::{
@@ -9,6 +10,7 @@ use napi::bindgen_prelude::{
     PromiseRaw, Unknown,
 };
 use napi::{Env, Error, JsValue, Result};
+use napi_derive::napi;
 use parking_lot::Mutex;
 use path::write::Mutation;
 use pi_api::{
@@ -58,6 +60,10 @@ impl<'env> RegistrationBridge<'env> {
             edit: EditEngine::from_bridge(&source)?,
             catalog: self.bridge.pi().tool_catalog(),
             fallback: callback,
+            policy_worker: source
+                .get::<Function<PolicyWorkerRequest, PolicyWorkerPromise>>("evaluatePolicy")?
+                .map(|method| method.create_ref())
+                .transpose()?,
             subagent: source
                 .get::<Function<AuthorizationArgs, Unknown<'static>>>("authorizeSubagentCall")?
                 .map(|method| method.create_ref())
@@ -100,7 +106,7 @@ impl<'env> RegistrationBridge<'env> {
                     | AuthorizationRoute::Custom) => {
                         if let Some(decision) = authorization.resolve_tool(
                             *ctx.env,
-                            &event,
+                            event,
                             ctx.get(1)?,
                             route,
                             is_active.clone(),
@@ -228,6 +234,20 @@ type ToolCallOutcome = Either3<Object<'static>, Unknown<'static>, ()>;
 type PendingToolCall = PromiseRaw<'static, ToolCallOutcome>;
 type AuthorizationArgs = FnArgs<(Unknown<'static>, Unknown<'static>)>;
 type Authorizer = FunctionRef<AuthorizationArgs, Unknown<'static>>;
+#[napi(object, object_from_js = false)]
+pub struct PolicyWorkerRequest {
+    pub sources: Vec<String>,
+    pub tool: String,
+    pub input: Unknown<'static>,
+    pub signal: Option<Object<'static>>,
+}
+
+type PolicyWorkerPromise = PromiseRaw<'static, PolicyWorkerReply>;
+
+#[napi(object)]
+pub struct PolicyWorkerReply {
+    pub decision: Option<crate::contract::PermissionDecision>,
+}
 
 struct ToolAuthorization {
     project: Option<ProjectConfig>,
@@ -237,6 +257,7 @@ struct ToolAuthorization {
     edit: Option<EditEngine>,
     catalog: ToolCatalog,
     fallback: Option<Authorizer>,
+    policy_worker: Option<FunctionRef<PolicyWorkerRequest, PolicyWorkerPromise>>,
     subagent: Option<Authorizer>,
 }
 
@@ -389,14 +410,103 @@ impl ToolAuthorization {
             .map(Some)
     }
 
-    fn resolve_tool(
-        &self,
+    fn resolve_custom_with_worker(
+        self: &Rc<Self>,
         env: Env,
-        event: &Object,
+        event: Object<'static>,
+        context: Object<'static>,
+        active: impl Fn() -> bool + Clone + 'static,
+    ) -> Result<Option<PendingToolCall>> {
+        let (Some(project), Some(worker)) = (&self.project, &self.policy_worker) else {
+            return Ok(None);
+        };
+        let failed = || {
+            PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?)).map(Some)
+        };
+        let mut policy = match custom::WorkerPolicy::prepare(
+            env,
+            &self.node,
+            project,
+            &self.catalog,
+            &event,
+            &context,
+        ) {
+            Ok(Some(policy)) => policy,
+            Ok(None) => return Ok(None),
+            Err(_) => return failed(),
+        };
+        let request = PolicyWorkerRequest {
+            sources: std::mem::take(&mut policy.sources),
+            tool: policy.name.clone(),
+            input: event.get_named_property("input")?,
+            signal: context.get("signal")?,
+        };
+        let Ok(pending) = worker.borrow_back(&env)?.call(request) else {
+            return failed();
+        };
+        let mut call = Object::new(&env)?;
+        call.set_named_property("event", event)?;
+        call.set_named_property("context", context)?;
+        let authorization = Rc::clone(self);
+        let policy = Cell::new(Some(policy));
+        let resume = env.create_function_from_closure("authorizeWorkerPolicy", move |ctx| {
+            let env = *ctx.env;
+            if !active() {
+                return closed_session(env);
+            }
+            let (call, reply): (Object, PolicyWorkerReply) = (ctx.this()?, ctx.get(0)?);
+            let context: Object = call.get_named_property("context")?;
+            let event = call.get_named_property("event")?;
+            let policy = policy
+                .take()
+                .ok_or_else(|| Error::from_reason(custom::WORKER_FAILURE))?;
+            let decision = policy.settle(
+                env,
+                &authorization.node,
+                &event,
+                &context,
+                reply.decision,
+                authorization.tui.is_some(),
+            )?;
+            let pending = authorization.present(
+                env,
+                decision,
+                context,
+                custom::WORKER_FAILURE,
+                active.clone(),
+            )?;
+            pending.map_or_else(
+                || PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?)),
+                Ok,
+            )
+        })?;
+        let pending = pending
+            .catch(|_: CallbackContext<Unknown>| Ok(PolicyWorkerReply { decision: None }))?;
+        let then: Function<Function<PolicyWorkerReply, PendingToolCall>, PendingToolCall> =
+            pending.get_named_property("then")?;
+        let result = then.apply(pending, resume.bind(call)?)?;
+        result
+            .catch(|error: CallbackContext<Unknown>| {
+                Ok(Either3::A(blocked(error.env, custom::WORKER_FAILURE)?))
+            })
+            .map(Some)
+    }
+
+    fn resolve_tool(
+        self: &Rc<Self>,
+        env: Env,
+        event: Object<'static>,
         context: Object<'static>,
         route: AuthorizationRoute,
         active: impl Fn() -> bool + Clone + 'static,
-    ) -> Result<Option<PromiseRaw<'static, ToolCallOutcome>>> {
+    ) -> Result<Option<PendingToolCall>> {
+        if matches!(route, AuthorizationRoute::Custom)
+            && let Some(decision) =
+                self.resolve_custom_with_worker(env, event, context, active.clone())?
+        {
+            return Ok(Some(decision));
+        }
+        let event = &event;
         let Some(project) = &self.project else {
             return Ok(None);
         };
