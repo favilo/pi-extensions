@@ -24,6 +24,23 @@ export type PermissionPolicyRequest = {
   input: unknown;
 };
 
+export type ScopedPolicyRequest = {
+  sources: { source?: string }[];
+  tool: string;
+  input: unknown;
+};
+
+export type ScopedPolicyOutcome =
+  | { kind: "decision"; decision: "allow" | "deny" | "ask" }
+  | { kind: "diagnostic"; index: number };
+
+export async function evaluateScopedPolicies(
+  _request: ScopedPolicyRequest,
+  _options: PermissionMatchOptions,
+): Promise<ScopedPolicyOutcome> {
+  throw new PermissionMatchError("worker_failure");
+}
+
 type MatchJob =
   | { kind: "pattern"; pattern: string; subject: string }
   | ({ kind: "policy" } & PermissionPolicyRequest);
