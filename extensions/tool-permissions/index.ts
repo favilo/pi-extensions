@@ -338,11 +338,18 @@ function reasonPrefix(input: unknown): string {
     : "";
 }
 
-/** Blocked result for a user denial; steering text is embedded so the reason stays bound to the exact invocation's result. */
-function deniedResult(
+/** Preserve explicit denial steering on the exact invocation, but do not attribute cancellation to the user. */
+function blockedReviewResult(
+  tool: string,
   base: string,
   result: PermissionResult,
 ): ToolCallEventResult {
+  if (result.decision === "cancel") {
+    return {
+      block: true,
+      reason: `Permission review for ${tool} was cancelled.`,
+    };
+  }
   return {
     block: true,
     reason: result.steering ? `${base} (reason: ${result.steering})` : base,
@@ -1577,11 +1584,13 @@ async function handleConfigurationDiagnostic(
     });
     return "allow_once";
   }
-  const blocked =
-    "Tool call blocked because the permission policy could not be read.";
+  const cancelled = warning.decision === "cancel";
+  const blocked = cancelled
+    ? "Permission policy warning was cancelled. The policy could not be read."
+    : "Tool call blocked because the permission policy could not be read.";
   audit({
     tool: "permissions",
-    decision: "deny_policy_error",
+    decision: cancelled ? "cancel" : "deny_policy_error",
     cwd: ctx.cwd,
     path: result.path,
     reason: blocked,
@@ -1930,7 +1939,8 @@ async function handleNativePathDiagnostic(
     path: absolutePath,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
+  if (!result.allowed)
+    return blockedReviewResult(toolName, `User denied ${toolName}.`, result);
   return "allow";
 }
 
@@ -2052,7 +2062,11 @@ async function handlePathPermission(
     ...permissionResultAudit(result),
   });
   if (!result.allowed)
-    return deniedResult(`User denied external ${toolName} path.`, result);
+    return blockedReviewResult(
+      toolName,
+      `User denied external ${toolName} path.`,
+      result,
+    );
 }
 
 async function handleReadPermission(
@@ -2165,7 +2179,8 @@ async function handleSubagentResultExportPermission(
     path: absolutePath,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult("User denied write.", result);
+  if (!result.allowed)
+    return blockedReviewResult("write", "User denied write.", result);
 }
 
 async function handleFileEditPermission(
@@ -2291,7 +2306,8 @@ async function handleFileEditPermission(
     path: absolutePath,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
+  if (!result.allowed)
+    return blockedReviewResult(toolName, `User denied ${toolName}.`, result);
 }
 
 async function handleBashPermission(
@@ -2385,7 +2401,8 @@ async function handleBashPermission(
     command,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult("User denied bash command.", result);
+  if (!result.allowed)
+    return blockedReviewResult("bash", "User denied bash command.", result);
 }
 
 async function handleSubagentPermission(
@@ -2477,7 +2494,11 @@ async function handleSubagentPermission(
     ...permissionResultAudit(result),
   });
   if (!result.allowed)
-    return deniedResult("User denied subagent delegation.", result);
+    return blockedReviewResult(
+      "subagent delegation",
+      "User denied subagent delegation.",
+      result,
+    );
 }
 
 function customRuleDraft(input: unknown): PermissionRule | undefined {
@@ -2559,7 +2580,8 @@ async function handleUnknownToolPermission(
     cwd: ctx.cwd,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
+  if (!result.allowed)
+    return blockedReviewResult(toolName, `User denied ${toolName}.`, result);
 }
 
 type RegistrationSteering = {

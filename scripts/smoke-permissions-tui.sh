@@ -89,6 +89,10 @@ press Ctrl+G
 wait_for 'Operation aborted'
 wait_for --gone 'Allow bash command?'
 assert_tool_did_not_run
+jq -se '
+  [.[] | select(.tool == "bash" and .decision == "cancel") | .reason]
+  == ["parent_signal_aborted"]
+' "$scratch/.pi/tool-permissions/audit.log" >/dev/null
 
 submit 'Review after cancellation'
 wait_for 'Allow bash command?'
