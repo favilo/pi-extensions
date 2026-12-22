@@ -7,7 +7,7 @@ use super::{
 use crate::audit::storage::append_permission_record;
 use crate::contract::PermissionDecision;
 use crate::policy::ScopedPolicyError;
-use crate::regress_worker::PolicySource;
+use crate::regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure};
 use crate::rule_save::destination::PolicyScope;
 use napi::{Env, bindgen_prelude::Object};
 use pi_api::{NodeFileSystem, NodeHost, ProjectConfig};
@@ -140,6 +140,42 @@ impl PolicySnapshot {
 
     pub(super) fn into_diagnostic(self) -> PolicyDiagnostic {
         self.diagnostic
+    }
+}
+
+pub(super) enum WorkerScopedDecision {
+    Decision(ScopedDecision),
+    Diagnostic(PolicyDiagnostic),
+}
+
+pub(super) fn worker_scope_decision(
+    snapshots: Vec<PolicySnapshot>,
+    outcome: &ScopedPolicyOutcome,
+) -> Result<WorkerScopedDecision, WorkerFailure> {
+    match outcome {
+        ScopedPolicyOutcome::Decision {
+            decision: PermissionDecision::Ask,
+            scope_index: None,
+        } => Ok(WorkerScopedDecision::Decision(ScopedDecision::Ask)),
+        ScopedPolicyOutcome::Decision {
+            decision: decision @ (PermissionDecision::Allow | PermissionDecision::Deny),
+            scope_index: Some(index),
+        } => {
+            let scope = snapshots
+                .get(*index as usize)
+                .ok_or(WorkerFailure::Unavailable)?
+                .scope();
+            Ok(WorkerScopedDecision::Decision(ScopedDecision::from_policy(
+                *decision, scope,
+            )))
+        }
+        ScopedPolicyOutcome::Diagnostic { index } => snapshots
+            .into_iter()
+            .nth(*index as usize)
+            .map(PolicySnapshot::into_diagnostic)
+            .map(WorkerScopedDecision::Diagnostic)
+            .ok_or(WorkerFailure::Unavailable),
+        ScopedPolicyOutcome::Decision { .. } => Err(WorkerFailure::Unavailable),
     }
 }
 

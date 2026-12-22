@@ -15,6 +15,8 @@ The production entrypoint now uses the bounded worker for registered custom tool
 
 Bash submits its full arguments, raw command, and parsed subcommands in one batch with the same deadline. The worker returns the decisive scope with each result. Rust keeps command and subcommand deny ordering, YOLO handling, audits, and review presentation. The deadline never covers user review or tool execution.
 
-Path reads and mutations, and context exports, have not switched. Wire those routes and permission rule validation and saving before removing the old regex engines from rule evaluation. Verify legacy TOML and scope behavior on each moved route.
+`read`, `grep`, `find`, and `ls` now submit canonical arguments under `permissions.read`. Rust still owns path resolution, containment, `.aiignore`, audit identity, and external-path review. A worker failure blocks before a containment or YOLO allow.
+
+Path mutations and context exports have not switched. Wire those routes and permission rule validation and saving before removing the old regex engines from rule evaluation. Verify legacy TOML and scope behavior on each moved route.
 
 The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.

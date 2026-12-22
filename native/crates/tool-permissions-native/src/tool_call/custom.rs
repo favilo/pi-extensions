@@ -3,11 +3,13 @@
 use super::{
     ToolDecision, argument_snapshot,
     review::{CustomReview, review_id},
-    scope::{PolicyError, PolicySnapshot, Scope, ScopedDecision},
+    scope::{
+        PolicyError, PolicySnapshot, Scope, ScopedDecision, WorkerScopedDecision,
+        worker_scope_decision,
+    },
 };
 use crate::{
     audit::storage::append_permission_record,
-    contract::PermissionDecision,
     lifecycle_callbacks::yolo_mode_enabled,
     policy::{ArgumentPolicy, decision_for_arguments},
     regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure},
@@ -158,39 +160,23 @@ impl WorkerPolicy {
             cwd,
             snapshots,
         } = self;
-        let decision = match outcome {
-            Ok(ScopedPolicyOutcome::Decision { decision, .. }) => *decision,
-            Ok(ScopedPolicyOutcome::Diagnostic { index }) => {
-                if let Some(snapshot) = snapshots.into_iter().nth(*index as usize) {
-                    return snapshot.into_diagnostic().into_decision(
-                        env,
-                        node,
-                        event,
-                        context,
-                        cwd,
-                        tui_available,
-                    );
-                }
-                return Ok(worker_denial(
-                    env,
-                    node,
-                    &name,
-                    &cwd,
-                    WorkerFailure::Unavailable,
-                ));
+        let decision = match outcome.and_then(|outcome| worker_scope_decision(snapshots, outcome)) {
+            Ok(WorkerScopedDecision::Decision(decision)) => decision,
+            Ok(WorkerScopedDecision::Diagnostic(diagnostic)) => {
+                return diagnostic.into_decision(env, node, event, context, cwd, tui_available);
             }
             Err(cause) => return Ok(worker_denial(env, node, &name, &cwd, cause)),
         };
         match decision {
-            PermissionDecision::Allow => Ok(settle(env, node, &name, &cwd, "allow_pattern", None)),
-            PermissionDecision::Deny => {
+            ScopedDecision::Allow(_) => Ok(settle(env, node, &name, &cwd, "allow_pattern", None)),
+            ScopedDecision::Deny(_) => {
                 let reason = format!("Blocked {name}: arguments match a configured deny rule.");
                 Ok(settle(env, node, &name, &cwd, "deny_pattern", Some(reason)))
             }
-            PermissionDecision::Ask if yolo_mode_enabled(node, env)? => {
+            ScopedDecision::Ask if yolo_mode_enabled(node, env)? => {
                 Ok(settle(env, node, &name, &cwd, "allow_pattern", None))
             }
-            PermissionDecision::Ask => unmatched(
+            ScopedDecision::Ask => unmatched(
                 env,
                 node,
                 CustomReviewRequest {

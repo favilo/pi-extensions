@@ -255,11 +255,24 @@ pub struct PolicyWorkerReply {
 enum WorkerRoute {
     Bash(WorkerBash),
     Custom(custom::WorkerPolicy),
+    Read(path::read::WorkerRead),
 }
 
-struct PreparedPolicyWork {
-    route: WorkerRoute,
-    request: PolicyWorkerRequest,
+enum PreparedPolicyWork {
+    Worker {
+        route: WorkerRoute,
+        request: PolicyWorkerRequest,
+    },
+    Immediate(ToolDecision),
+}
+
+fn single_worker_outcome(
+    result: std::result::Result<&[ScopedPolicyOutcome], WorkerFailure>,
+) -> std::result::Result<&ScopedPolicyOutcome, WorkerFailure> {
+    match result? {
+        [outcome] => Ok(outcome),
+        _ => Err(WorkerFailure::Unavailable),
+    }
 }
 
 struct ToolAuthorization {
@@ -463,9 +476,24 @@ impl ToolAuthorization {
                 request.sources = policy.take_sources();
                 WorkerRoute::Custom(policy)
             }
+            AuthorizationRoute::ReadPath(tool) => {
+                use path::read::{ReadWorkerStart, WorkerRead};
+                let mut prepared =
+                    match WorkerRead::prepare(env, &self.node, project, event, context, tool)? {
+                        ReadWorkerStart::Ready(prepared) => prepared,
+                        ReadWorkerStart::Denied(decision) => {
+                            return Ok(Some(PreparedPolicyWork::Immediate(decision)));
+                        }
+                        ReadWorkerStart::Unsupported => return Ok(None),
+                    };
+                request.tool = "read".into();
+                request.inputs = vec![prepared.arguments];
+                request.sources = prepared.policy.take_sources();
+                WorkerRoute::Read(prepared.policy)
+            }
             _ => return Ok(None),
         };
-        Ok(Some(PreparedPolicyWork { route, request }))
+        Ok(Some(PreparedPolicyWork::Worker { route, request }))
     }
 
     fn resolve_with_worker(
@@ -482,12 +510,15 @@ impl ToolAuthorization {
         let failed = || {
             PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?)).map(Some)
         };
-        let PreparedPolicyWork { route, request } =
-            match self.prepare_policy_work(env, project, &event, &context, route) {
-                Ok(Some(work)) => work,
-                Ok(None) => return Ok(None),
-                Err(_) => return failed(),
-            };
+        let (route, request) = match self.prepare_policy_work(env, project, &event, &context, route)
+        {
+            Ok(Some(PreparedPolicyWork::Worker { route, request })) => (route, request),
+            Ok(Some(PreparedPolicyWork::Immediate(decision))) => {
+                return self.present(env, decision, context, custom::WORKER_FAILURE, active);
+            }
+            Ok(None) => return Ok(None),
+            Err(_) => return failed(),
+        };
         let Ok(pending) = worker.borrow_back(&env)?.call(request) else {
             return failed();
         };
@@ -522,12 +553,26 @@ impl ToolAuthorization {
                     node,
                     &event,
                     &context,
-                    result.and_then(|outcomes| match outcomes {
-                        [outcome] => Ok(outcome),
-                        _ => Err(WorkerFailure::Unavailable),
-                    }),
+                    single_worker_outcome(result),
                     tui,
                 ),
+                WorkerRoute::Read(policy) => {
+                    let project = authorization
+                        .project
+                        .as_ref()
+                        .ok_or_else(|| Error::from_reason(custom::WORKER_FAILURE))?;
+                    policy.settle(
+                        path::read::ReadPresentation {
+                            env,
+                            node,
+                            project,
+                            event: &event,
+                            context: &context,
+                            tui_available: tui,
+                        },
+                        single_worker_outcome(result),
+                    )
+                }
             }?;
             let pending = authorization.present(
                 env,
@@ -565,9 +610,11 @@ impl ToolAuthorization {
         route: AuthorizationRoute,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<Option<PendingToolCall>> {
-        if matches!(route, AuthorizationRoute::Custom | AuthorizationRoute::Bash)
-            && let Some(decision) =
-                self.resolve_with_worker(env, event, context, route, active.clone())?
+        if matches!(
+            route,
+            AuthorizationRoute::Custom | AuthorizationRoute::Bash | AuthorizationRoute::ReadPath(_)
+        ) && let Some(decision) =
+            self.resolve_with_worker(env, event, context, route, active.clone())?
         {
             return Ok(Some(decision));
         }

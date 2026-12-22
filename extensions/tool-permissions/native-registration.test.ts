@@ -2843,8 +2843,16 @@ test("Rust enforces a configured deny on a resolved in-project read using all ru
   assert.equal(audit.reason, reason);
 });
 
-test("Rust blocks an ignored read even when user policy allows it", async (t) => {
-  const fixture = createExportFixture(t);
+test("Rust blocks an ignored read even when the regress worker says allow", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
+  const fixture = createExportFixture(t, {
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, {
+        timeoutMs: 5_000,
+        signal,
+      }),
+    }),
+  });
   const cwd = join(fixture.root, "project", "nested");
   const file = join(cwd, "internal.txt");
   const ignore = join(cwd, ".aiignore");
@@ -2868,6 +2876,38 @@ test("Rust blocks an ignored read even when user policy allows it", async (t) =>
   assert.equal(audit.decision, "deny_aiignore");
   assert.equal(audit.path, read.path);
   assert.equal(audit.reason, reason);
+});
+
+test("a read-family policy timeout blocks before local containment or YOLO", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
+  const fixture = createExportFixture(t, {
+    yolo: true,
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, { timeoutMs: 1, signal }),
+    }),
+  });
+  const target = join(fixture.root, "project", "nested", "internal.txt");
+  writeFileSync(target, "fixture");
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.read]\nallow = [{}]\n",
+  );
+  assert.deepEqual(
+    await fixture.readPath("internal.txt", undefined, {}, "grep"),
+    {
+      result: {
+        block: true,
+        reason: "Could not complete permission policy evaluation.",
+      },
+      delegated: false,
+      path: realpathSync(target),
+    },
+  );
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "grep");
+  assert.equal(audit.decision, "deny_policy_worker");
+  assert.equal(audit.reason, "timeout");
+  assert.equal(audit.path, realpathSync(target));
 });
 
 test("Rust reports an unreadable read policy before an ignored-path denial", async (t) => {
