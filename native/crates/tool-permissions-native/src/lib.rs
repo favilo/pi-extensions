@@ -93,14 +93,17 @@ pub fn evaluate_scoped_policies_in_worker(
         reason = "N-API decodes an owned tool name"
     )]
     tool: String,
-    input: napi::bindgen_prelude::Unknown,
+    inputs: Vec<napi::bindgen_prelude::Unknown>,
     #[expect(
         clippy::needless_pass_by_value,
         reason = "N-API decodes the callback by value"
     )]
     legacy_toml: napi::bindgen_prelude::Function<String, Option<String>>,
-) -> Result<regress_worker::ScopedPolicyOutcome> {
-    regress_worker::evaluate_scopes(env, &sources, &tool, input, &legacy_toml)
+) -> Result<Vec<regress_worker::ScopedPolicyOutcome>> {
+    inputs
+        .into_iter()
+        .map(|input| regress_worker::evaluate_scopes(env, &sources, &tool, input, &legacy_toml))
+        .collect()
 }
 
 pub(crate) const CONTRACT_VERSION: i64 = 1;

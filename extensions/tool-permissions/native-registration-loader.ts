@@ -5,7 +5,7 @@ import type {
 import type { NativeNodeHost } from "./node-host.ts";
 import type {
   ScopedPolicyOutcome,
-  ScopedPolicyRequest,
+  PolicyBatchRequest,
 } from "./permission-match-worker.ts";
 import type { PermissionContext, PermissionResult } from "./index.ts";
 import type { PromptInteraction } from "./native-prompt-queue.ts";
@@ -63,11 +63,11 @@ export type NativeReviewIntent = Pick<
   "decision" | "steering"
 >;
 
-type NativePolicyWorkerRequest = ScopedPolicyRequest & { signal?: AbortSignal };
+type NativePolicyWorkerRequest = PolicyBatchRequest & { signal?: AbortSignal };
 
 export type NativeRegistrationBridge = {
   evaluatePolicy?(request: NativePolicyWorkerRequest): Promise<{
-    outcome?: ScopedPolicyOutcome;
+    outcomes?: ScopedPolicyOutcome[];
   }>;
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;

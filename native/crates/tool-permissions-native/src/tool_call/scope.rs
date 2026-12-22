@@ -134,6 +134,10 @@ impl PolicySnapshot {
         }
     }
 
+    pub(super) fn scope(&self) -> PolicyScope {
+        self.diagnostic.scope()
+    }
+
     pub(super) fn into_diagnostic(self) -> PolicyDiagnostic {
         self.diagnostic
     }

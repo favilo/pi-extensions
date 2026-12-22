@@ -7,7 +7,11 @@ import test from "node:test";
 import { stringify as stringifyToml } from "smol-toml";
 
 type ToolCallHandler = (
-  event: { toolName: string; input: Record<string, unknown> },
+  event: {
+    toolName: string;
+    toolCallId?: string;
+    input: Record<string, unknown>;
+  },
   ctx: unknown,
 ) => Promise<unknown>;
 
@@ -162,17 +166,21 @@ test("a denied edit with steering embeds the reason in the invocation-bound resu
   }
 });
 
-test("an aborted compatibility Bash review blocks without attributing a denial to the user", async () => {
+test("an aborted Bash policy check blocks without attributing a denial to the user", async () => {
   const harness = await denialHarness();
   try {
     const result = await harness.toolCall(
-      { toolName: "bash", input: { command: "printf fixture" } },
+      {
+        toolName: "bash",
+        toolCallId: "cancelled-bash-policy",
+        input: { command: "printf fixture" },
+      },
       promptingCtx(harness.project, [], AbortSignal.abort()),
     );
 
     assert.deepEqual(result, {
       block: true,
-      reason: "Permission review for bash was cancelled.",
+      reason: "Permission policy evaluation was cancelled.",
     });
     assert.deepEqual(harness.steerMessages, []);
   } finally {
@@ -184,7 +192,11 @@ test("a denied bash command with steering embeds the reason in the result", asyn
   const harness = await denialHarness();
   try {
     const result = await harness.toolCall(
-      { toolName: "bash", input: { command: "rm -rf build" } },
+      {
+        toolName: "bash",
+        toolCallId: "deny-bash-with-steering",
+        input: { command: "rm -rf build" },
+      },
       promptingCtx(harness.project, [
         "\t",
         ...typeText("never delete the build dir"),

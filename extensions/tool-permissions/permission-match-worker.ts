@@ -103,18 +103,43 @@ export type ScopedPolicyRequest = {
   input: unknown;
 };
 
+export type PolicyBatchRequest = Omit<ScopedPolicyRequest, "input"> & {
+  inputs: unknown[];
+  commands?: string[];
+};
+
 export type ScopedPolicyOutcome =
-  | { kind: "decision"; decision: "allow" | "deny" | "ask" }
+  | {
+      kind: "decision";
+      decision: "allow" | "deny" | "ask";
+      scopeIndex?: number;
+    }
   | { kind: "diagnostic"; index: number };
 
-export function evaluateScopedPolicies(
-  request: ScopedPolicyRequest,
+export async function evaluateScopedPolicies(
+  { input, ...scope }: ScopedPolicyRequest,
   options: PermissionMatchOptions,
 ): Promise<ScopedPolicyOutcome> {
+  const [outcome] = await evaluatePolicyBatch(
+    { ...scope, inputs: [input] },
+    options,
+  );
+  if (!outcome) throw new PermissionMatchError("worker_failure");
+  return outcome;
+}
+
+export function evaluatePolicyBatch(
+  request: PolicyBatchRequest,
+  options: PermissionMatchOptions,
+): Promise<ScopedPolicyOutcome[]> {
   return runWorker(
     { ...request, kind: "scoped_policy" },
     options,
-    isScopedOutcome,
+    (value): value is ScopedPolicyOutcome[] =>
+      Array.isArray(value) &&
+      value.length ===
+        request.inputs.length + (request.commands?.length ?? 0) &&
+      value.every(isScopedOutcome),
   );
 }
 
@@ -122,25 +147,27 @@ function isScopedOutcome(value: unknown): value is ScopedPolicyOutcome {
   if (typeof value !== "object" || value === null || !("kind" in value))
     return false;
   if (value.kind === "decision" && "decision" in value) {
+    if (value.decision === "ask")
+      return !("scopeIndex" in value) || value.scopeIndex === undefined;
     return (
-      value.decision === "allow" ||
-      value.decision === "deny" ||
-      value.decision === "ask"
+      (value.decision === "allow" || value.decision === "deny") &&
+      "scopeIndex" in value &&
+      isIndex(value.scopeIndex)
     );
   }
   return (
-    value.kind === "diagnostic" &&
-    "index" in value &&
-    typeof value.index === "number" &&
-    Number.isSafeInteger(value.index) &&
-    value.index >= 0
+    value.kind === "diagnostic" && "index" in value && isIndex(value.index)
   );
+}
+
+function isIndex(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 type MatchJob =
   | { kind: "pattern"; pattern: string; subject: string }
   | ({ kind: "policy" } & PermissionPolicyRequest)
-  | ({ kind: "scoped_policy" } & ScopedPolicyRequest);
+  | ({ kind: "scoped_policy" } & PolicyBatchRequest);
 
 export function evaluatePermissionPolicy(
   request: PermissionPolicyRequest,

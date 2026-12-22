@@ -159,7 +159,7 @@ impl WorkerPolicy {
             snapshots,
         } = self;
         let decision = match outcome {
-            Ok(ScopedPolicyOutcome::Decision { decision }) => *decision,
+            Ok(ScopedPolicyOutcome::Decision { decision, .. }) => *decision,
             Ok(ScopedPolicyOutcome::Diagnostic { index }) => {
                 if let Some(snapshot) = snapshots.into_iter().nth(*index as usize) {
                     return snapshot.into_diagnostic().into_decision(
@@ -206,7 +206,7 @@ impl WorkerPolicy {
     }
 }
 
-fn worker_denial(
+pub(super) fn worker_denial(
     env: Env,
     node: &NodeHost,
     name: &str,

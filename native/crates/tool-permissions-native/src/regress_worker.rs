@@ -36,8 +36,13 @@ pub struct PolicySource {
 
 #[napi(discriminant = "kind", discriminant_case = "snake_case")]
 pub enum ScopedPolicyOutcome {
-    Decision { decision: PermissionDecision },
-    Diagnostic { index: u32 },
+    Decision {
+        decision: PermissionDecision,
+        scope_index: Option<u32>,
+    },
+    Diagnostic {
+        index: u32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -84,13 +89,19 @@ pub(crate) fn evaluate_scopes(
         let decision = evaluate_source(env, source, tool, input, legacy_toml);
         match decision {
             Ok(PermissionDecision::Ask) => {}
-            Ok(decision) => return Ok(ScopedPolicyOutcome::Decision { decision }),
+            Ok(decision) => {
+                return Ok(ScopedPolicyOutcome::Decision {
+                    decision,
+                    scope_index: Some(scope_index(index)?),
+                });
+            }
             Err(WorkerPolicyError::Invalid(_)) => return diagnostic(index),
             Err(WorkerPolicyError::Host(error)) => return Err(error),
         }
     }
     Ok(ScopedPolicyOutcome::Decision {
         decision: PermissionDecision::Ask,
+        scope_index: None,
     })
 }
 
@@ -122,9 +133,13 @@ fn evaluate_source(
 }
 
 fn diagnostic(index: usize) -> napi::Result<ScopedPolicyOutcome> {
-    let index = u32::try_from(index)
-        .map_err(|_| napi::Error::from_reason("Policy scope index is out of range"))?;
-    Ok(ScopedPolicyOutcome::Diagnostic { index })
+    Ok(ScopedPolicyOutcome::Diagnostic {
+        index: scope_index(index)?,
+    })
+}
+
+fn scope_index(index: usize) -> napi::Result<u32> {
+    u32::try_from(index).map_err(|_| napi::Error::from_reason("Policy scope index is out of range"))
 }
 
 pub(crate) fn compile(pattern: impl Iterator<Item = u16> + Clone) -> Result<Regex, regress::Error> {

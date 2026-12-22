@@ -7,7 +7,11 @@ import test from "node:test";
 import { stringify as stringifyToml } from "smol-toml";
 
 type ToolCallHandler = (
-  event: { toolName: string; input: Record<string, unknown> },
+  event: {
+    toolName: string;
+    toolCallId?: string;
+    input: Record<string, unknown>;
+  },
   ctx: unknown,
 ) => Promise<unknown>;
 
@@ -105,6 +109,7 @@ test("a bash request with a reason shows it in the permission prompt", async () 
     await harness.toolCall(
       {
         toolName: "bash",
+        toolCallId: "bash-with-reason",
         input: { command: "npm test", reason: "verify the refactor is green" },
       },
       confirmingCtx(harness.project, harness.prompts),

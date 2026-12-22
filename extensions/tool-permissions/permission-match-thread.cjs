@@ -39,7 +39,10 @@ function evaluate(job) {
       return evaluateScopedPoliciesInWorker(
         job.sources,
         job.tool,
-        job.input,
+        [
+          ...job.inputs,
+          ...(job.commands ?? []).map((command) => ({ command })),
+        ],
         projectLegacyPolicy,
       );
     case "policy":

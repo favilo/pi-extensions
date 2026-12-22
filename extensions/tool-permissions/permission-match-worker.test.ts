@@ -43,7 +43,7 @@ test("one policy worker skips Ask, stops at a decisive scope, and identifies rea
         { ...initial, sources: [ask, deny, diagnostic] },
         budget,
       ),
-      { kind: "decision", decision: "deny" },
+      { kind: "decision", decision: "deny", scopeIndex: 1 },
     );
     assert.deepEqual(
       await evaluateScopedPolicies(
@@ -75,7 +75,11 @@ test("legacy TOML metadata cannot hide a deny from regress", async () => {
       },
       budget,
     );
-    assert.deepEqual(outcome, { kind: "decision", decision: "deny" }, metadata);
+    assert.deepEqual(
+      outcome,
+      { kind: "decision", decision: "deny", scopeIndex: 0 },
+      metadata,
+    );
   }
 });
 

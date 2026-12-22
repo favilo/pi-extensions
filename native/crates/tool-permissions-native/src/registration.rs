@@ -2,13 +2,13 @@ use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistra
 use crate::interactive::preview::SessionPreviews;
 use crate::regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure};
 use crate::tool_call::{
-    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, custom, export, path,
-    review::TuiPresenter,
+    AuthorizationRoute, ResultState, ToolCallId, ToolDecision, bash::WorkerBash, custom, export,
+    path, review::TuiPresenter,
 };
 use crate::{CONTRACT_VERSION, validate_nonce};
 use napi::bindgen_prelude::{
     CallbackContext, Either, Either3, FnArgs, Function, FunctionRef, JsObjectValue, Object,
-    PromiseRaw, Unknown,
+    PromiseRaw, Unknown, Utf16String,
 };
 use napi::{Env, Error, JsValue, Result};
 use napi_derive::napi;
@@ -239,7 +239,8 @@ type Authorizer = FunctionRef<AuthorizationArgs, Unknown<'static>>;
 pub struct PolicyWorkerRequest {
     pub sources: Vec<PolicySource>,
     pub tool: String,
-    pub input: Unknown<'static>,
+    pub inputs: Vec<Unknown<'static>>,
+    pub commands: Vec<Utf16String>,
     pub signal: Option<Object<'static>>,
 }
 
@@ -247,8 +248,18 @@ type PolicyWorkerPromise = PromiseRaw<'static, PolicyWorkerReply>;
 
 #[napi(object)]
 pub struct PolicyWorkerReply {
-    pub outcome: Option<ScopedPolicyOutcome>,
+    pub outcomes: Option<Vec<ScopedPolicyOutcome>>,
     pub failure: Option<WorkerFailure>,
+}
+
+enum WorkerRoute {
+    Bash(WorkerBash),
+    Custom(custom::WorkerPolicy),
+}
+
+struct PreparedPolicyWork {
+    route: WorkerRoute,
+    request: PolicyWorkerRequest,
 }
 
 struct ToolAuthorization {
@@ -412,11 +423,57 @@ impl ToolAuthorization {
             .map(Some)
     }
 
-    fn resolve_custom_with_worker(
+    fn prepare_policy_work(
+        &self,
+        env: Env,
+        project: &ProjectConfig,
+        event: &Object<'static>,
+        context: &Object<'static>,
+        route: AuthorizationRoute,
+    ) -> Result<Option<PreparedPolicyWork>> {
+        let mut request = PolicyWorkerRequest {
+            sources: Vec::new(),
+            tool: event.get_named_property("toolName")?,
+            inputs: vec![event.get_named_property("input")?],
+            commands: Vec::new(),
+            signal: context.get("signal")?,
+        };
+        let route = match route {
+            AuthorizationRoute::Bash => {
+                let Some(mut job) = WorkerBash::prepare(env, &self.node, project, event, context)?
+                else {
+                    return Ok(None);
+                };
+                request.sources = job.policy.take_sources();
+                request.commands = job.commands;
+                WorkerRoute::Bash(job.policy)
+            }
+            AuthorizationRoute::Custom => {
+                let Some(mut policy) = custom::WorkerPolicy::prepare(
+                    env,
+                    &self.node,
+                    project,
+                    &self.catalog,
+                    event,
+                    context,
+                )?
+                else {
+                    return Ok(None);
+                };
+                request.sources = policy.take_sources();
+                WorkerRoute::Custom(policy)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(PreparedPolicyWork { route, request }))
+    }
+
+    fn resolve_with_worker(
         self: &Rc<Self>,
         env: Env,
         event: Object<'static>,
         context: Object<'static>,
+        route: AuthorizationRoute,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<Option<PendingToolCall>> {
         let (Some(project), Some(worker)) = (&self.project, &self.policy_worker) else {
@@ -425,24 +482,12 @@ impl ToolAuthorization {
         let failed = || {
             PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?)).map(Some)
         };
-        let mut policy = match custom::WorkerPolicy::prepare(
-            env,
-            &self.node,
-            project,
-            &self.catalog,
-            &event,
-            &context,
-        ) {
-            Ok(Some(policy)) => policy,
-            Ok(None) => return Ok(None),
-            Err(_) => return failed(),
-        };
-        let request = PolicyWorkerRequest {
-            sources: policy.take_sources(),
-            tool: policy.name.clone(),
-            input: event.get_named_property("input")?,
-            signal: context.get("signal")?,
-        };
+        let PreparedPolicyWork { route, request } =
+            match self.prepare_policy_work(env, project, &event, &context, route) {
+                Ok(Some(work)) => work,
+                Ok(None) => return Ok(None),
+                Err(_) => return failed(),
+            };
         let Ok(pending) = worker.borrow_back(&env)?.call(request) else {
             return failed();
         };
@@ -450,7 +495,7 @@ impl ToolAuthorization {
         call.set_named_property("event", event)?;
         call.set_named_property("context", context)?;
         let authorization = Rc::clone(self);
-        let policy = Cell::new(Some(policy));
+        let route = Cell::new(Some(route));
         let resume = env.create_function_from_closure("authorizeWorkerPolicy", move |ctx| {
             let env = *ctx.env;
             if !active() {
@@ -459,20 +504,31 @@ impl ToolAuthorization {
             let (call, reply): (Object, PolicyWorkerReply) = (ctx.this()?, ctx.get(0)?);
             let context: Object = call.get_named_property("context")?;
             let event = call.get_named_property("event")?;
-            let policy = policy
+            let route = route
                 .take()
                 .ok_or_else(|| Error::from_reason(custom::WORKER_FAILURE))?;
-            let decision = policy.settle(
-                env,
-                &authorization.node,
-                &event,
-                &context,
-                match (&reply.outcome, reply.failure) {
-                    (Some(outcome), None) => Ok(outcome),
-                    (_, failure) => Err(failure.unwrap_or(WorkerFailure::Unavailable)),
-                },
-                authorization.tui.is_some(),
-            )?;
+            let result = match (reply.outcomes.as_deref(), reply.failure) {
+                (Some(outcomes), None) => Ok(outcomes),
+                (_, failure) => Err(failure.unwrap_or(WorkerFailure::Unavailable)),
+            };
+            let tui = authorization.tui.is_some();
+            let node = &authorization.node;
+            let decision = match route {
+                WorkerRoute::Bash(policy) => {
+                    policy.settle(env, node, &event, &context, result, tui)
+                }
+                WorkerRoute::Custom(policy) => policy.settle(
+                    env,
+                    node,
+                    &event,
+                    &context,
+                    result.and_then(|outcomes| match outcomes {
+                        [outcome] => Ok(outcome),
+                        _ => Err(WorkerFailure::Unavailable),
+                    }),
+                    tui,
+                ),
+            }?;
             let pending = authorization.present(
                 env,
                 decision,
@@ -487,7 +543,7 @@ impl ToolAuthorization {
         })?;
         let pending = pending.catch(|error: CallbackContext<Unknown>| {
             Ok(PolicyWorkerReply {
-                outcome: None,
+                outcomes: None,
                 failure: Some(WorkerFailure::from_rejection(error.value)),
             })
         })?;
@@ -509,9 +565,9 @@ impl ToolAuthorization {
         route: AuthorizationRoute,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<Option<PendingToolCall>> {
-        if matches!(route, AuthorizationRoute::Custom)
+        if matches!(route, AuthorizationRoute::Custom | AuthorizationRoute::Bash)
             && let Some(decision) =
-                self.resolve_custom_with_worker(env, event, context, active.clone())?
+                self.resolve_with_worker(env, event, context, route, active.clone())?
         {
             return Ok(Some(decision));
         }

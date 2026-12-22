@@ -13,6 +13,8 @@ The registered custom-tool fixture exercises the real WASM batch evaluator. A de
 
 The production entrypoint now uses the bounded worker for registered custom tools, including MCP tools and the finder tools. Up to four workers may run concurrently and up to 64 jobs may wait; the two-second deadline includes queue wait, startup, parsing, and matching. A worker keeps its slot until exit. A worker-local `smol-toml` adapter handles the known legacy metadata cases without evaluating regexes; Rust still validates and evaluates their rules with `regress`.
 
-The remaining authorization routes (Bash, path reads and mutations, and export) have not switched. Wire those routes and permission rule validation and saving before removing the old regex engines from rule evaluation. Verify legacy TOML and scope behavior on each moved route.
+Bash submits its full arguments, raw command, and parsed subcommands in one batch with the same deadline. The worker returns the decisive scope with each result. Rust keeps command and subcommand deny ordering, YOLO handling, audits, and review presentation. The deadline never covers user review or tool execution.
+
+Path reads and mutations, and context exports, have not switched. Wire those routes and permission rule validation and saving before removing the old regex engines from rule evaluation. Verify legacy TOML and scope behavior on each moved route.
 
 The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.

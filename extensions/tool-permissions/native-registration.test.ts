@@ -1360,17 +1360,13 @@ test("Rust settles scalar custom-tool arguments without the compatibility author
 
 test("a registered tool cannot fall through to YOLO when its policy worker times out", async (t) => {
   const tool = "mcp__fixture__lookup";
-  const { evaluateScopedPolicies } =
-    await import("./permission-match-worker.ts");
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
   let timeoutMs = 1;
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     yolo: true,
-    evaluatePolicy: async ({ sources, tool, input, signal }) => ({
-      outcome: await evaluateScopedPolicies(
-        { sources, tool, input },
-        { timeoutMs, signal },
-      ),
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, { timeoutMs, signal }),
     }),
   });
   writeFileSync(
@@ -1405,19 +1401,55 @@ allow = [{}]
   });
 });
 
+test("Bash sends one batch and blocks when its permission deadline expires", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
+  const command = "printf first | printf second";
+  let batches = 0;
+  const fixture = createExportFixture(t, {
+    yolo: true,
+    evaluatePolicy: async ({ signal, ...request }) => {
+      batches++;
+      assert.equal(request.tool, "bash");
+      assert.deepEqual(request.inputs, [{ command }]);
+      assert.deepEqual(request.commands, [
+        command,
+        "printf first",
+        "printf second",
+      ]);
+      return {
+        outcomes: await evaluatePolicyBatch(request, { timeoutMs: 1, signal }),
+      };
+    },
+  });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.bash]\nallow = [{}]\n",
+  );
+  assert.deepEqual(await fixture.bash(command), {
+    result: {
+      block: true,
+      reason: "Could not complete permission policy evaluation.",
+    },
+    delegated: false,
+  });
+  assert.equal(batches, 1);
+  const audit = fixture.readAudit();
+  assert.equal(audit.decision, "deny_policy_worker");
+  assert.equal(audit.reason, "timeout");
+});
+
 test("the worker preserves project precedence and presents the reached user policy diagnostic", async (t) => {
   const tool = "mcp__fixture__lookup";
-  const { evaluateScopedPolicies } =
-    await import("./permission-match-worker.ts");
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
   const reviews: unknown[] = [];
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
     trustProject: true,
-    evaluatePolicy: async ({ sources, tool, input, signal }) => ({
-      outcome: await evaluateScopedPolicies(
-        { sources, tool, input },
-        { timeoutMs: 5_000, signal },
-      ),
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, {
+        timeoutMs: 5_000,
+        signal,
+      }),
     }),
     async presentPermissionReview(review) {
       reviews.push(review);

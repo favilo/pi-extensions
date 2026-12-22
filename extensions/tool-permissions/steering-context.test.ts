@@ -575,43 +575,55 @@ test("extra Escape presses stay in the Vim steering editor", async () => {
   }
 });
 
-test("parallel prompts never share steering context", async () => {
-  const harness = await steeringHarness();
-  try {
-    const first = harness.toolCall(
-      { toolName: "bash", input: { command: "npm test" } },
-      promptingCtx(harness),
-    );
-    await harness.promptOpened[0];
-    const second = harness.toolCall(
-      { toolName: "bash", input: { command: "npm run build" } },
-      promptingCtx(harness),
-    );
+test(
+  "parallel prompts never share steering context",
+  { timeout: 5000 },
+  async () => {
+    const harness = await steeringHarness();
+    try {
+      const first = harness.toolCall(
+        {
+          toolName: "bash",
+          toolCallId: "parallel-bash-test",
+          input: { command: "npm test" },
+        },
+        promptingCtx(harness),
+      );
+      await harness.promptOpened[0];
+      const second = harness.toolCall(
+        {
+          toolName: "bash",
+          toolCallId: "parallel-bash-build",
+          input: { command: "npm run build" },
+        },
+        promptingCtx(harness),
+      );
 
-    // The queue serializes prompts: only the first is presented so far.
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(harness.prompts.length, 1);
+      // The queue serializes prompts: only the first is presented so far.
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(harness.prompts.length, 1);
 
-    // Deny the first with steering; the reason embeds in ITS result only.
-    for (const key of [TAB, ...typeText("not the test command"), CTRL_D])
-      harness.prompts[0].handleInput(key);
-    const firstResult = await first;
+      // Deny the first with steering; the reason embeds in ITS result only.
+      for (const key of [TAB, ...typeText("not the test command"), CTRL_D])
+        harness.prompts[0].handleInput(key);
+      const firstResult = await first;
 
-    // The second prompt is presented next, with pristine steering state.
-    await harness.promptOpened[1];
-    assert.equal(harness.prompts.length, 2);
-    harness.prompts[1].handleInput(CTRL_D);
-    const secondResult = await second;
+      // The second prompt is presented next, with pristine steering state.
+      await harness.promptOpened[1];
+      assert.equal(harness.prompts.length, 2);
+      harness.prompts[1].handleInput(CTRL_D);
+      const secondResult = await second;
 
-    assert.deepEqual(firstResult, {
-      block: true,
-      reason: "User denied bash command. (reason: not the test command)",
-    });
-    assert.deepEqual(secondResult, {
-      block: true,
-      reason: "User denied bash command.",
-    });
-  } finally {
-    harness.cleanup();
-  }
-});
+      assert.deepEqual(firstResult, {
+        block: true,
+        reason: "User denied bash command. (reason: not the test command)",
+      });
+      assert.deepEqual(secondResult, {
+        block: true,
+        reason: "User denied bash command.",
+      });
+    } finally {
+      harness.cleanup();
+    }
+  },
+);
