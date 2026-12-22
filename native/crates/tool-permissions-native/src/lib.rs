@@ -94,8 +94,13 @@ pub fn evaluate_scoped_policies_in_worker(
     )]
     tool: String,
     input: napi::bindgen_prelude::Unknown,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes the callback by value"
+    )]
+    legacy_toml: napi::bindgen_prelude::Function<String, Option<String>>,
 ) -> Result<regress_worker::ScopedPolicyOutcome> {
-    regress_worker::evaluate_scopes(env, &sources, &tool, input)
+    regress_worker::evaluate_scopes(env, &sources, &tool, input, &legacy_toml)
 }
 
 pub(crate) const CONTRACT_VERSION: i64 = 1;

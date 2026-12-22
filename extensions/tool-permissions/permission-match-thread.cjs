@@ -9,10 +9,39 @@ const {
   matchPermissionPatternInWorker,
 } = require("../../native/generated/index.js");
 
+function plainTables(value) {
+  if (Array.isArray(value)) return value.map(plainTables);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, plainTables(entry)]),
+  );
+}
+
+function projectLegacyPolicy(source) {
+  const { parse, stringify, TomlError } = require("smol-toml");
+  let root;
+  try {
+    root = parse(source);
+  } catch (error) {
+    if (error instanceof TomlError) return undefined;
+    throw error;
+  }
+  // The compatibility decoder ignores all top-level metadata and treats dates
+  // as tables with no enumerable entries. No regex is compiled in this adapter.
+  return Object.hasOwn(root, "permissions")
+    ? stringify({ permissions: plainTables(root.permissions) })
+    : "";
+}
+
 function evaluate(job) {
   switch (job.kind) {
     case "scoped_policy":
-      return evaluateScopedPoliciesInWorker(job.sources, job.tool, job.input);
+      return evaluateScopedPoliciesInWorker(
+        job.sources,
+        job.tool,
+        job.input,
+        projectLegacyPolicy,
+      );
     case "policy":
       return evaluatePermissionPolicyInWorker(job.source, job.tool, job.input);
     case "pattern":

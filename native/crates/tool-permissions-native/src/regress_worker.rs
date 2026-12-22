@@ -4,7 +4,10 @@ use crate::{
     contract::PermissionDecision,
     policy::{self, WorkerPolicyError},
 };
-use napi::{Env, bindgen_prelude::Unknown};
+use napi::{
+    Env,
+    bindgen_prelude::{Function, Unknown},
+};
 use napi_derive::napi;
 use regress::Regex;
 
@@ -72,12 +75,13 @@ pub(crate) fn evaluate_scopes(
     sources: &[PolicySource],
     tool: &str,
     input: Unknown,
+    legacy_toml: &Function<String, Option<String>>,
 ) -> napi::Result<ScopedPolicyOutcome> {
     for (index, policy) in sources.iter().enumerate() {
-        let decision = match &policy.source {
-            Some(source) => policy::evaluate_in_worker(env, source, tool, input),
-            None => return diagnostic(index),
+        let Some(source) = &policy.source else {
+            return diagnostic(index);
         };
+        let decision = evaluate_source(env, source, tool, input, legacy_toml);
         match decision {
             Ok(PermissionDecision::Ask) => {}
             Ok(decision) => return Ok(ScopedPolicyOutcome::Decision { decision }),
@@ -87,6 +91,33 @@ pub(crate) fn evaluate_scopes(
     }
     Ok(ScopedPolicyOutcome::Decision {
         decision: PermissionDecision::Ask,
+    })
+}
+
+fn evaluate_source(
+    env: Env,
+    source: &str,
+    tool: &str,
+    input: Unknown,
+    legacy_toml: &Function<String, Option<String>>,
+) -> Result<PermissionDecision, WorkerPolicyError> {
+    let result = policy::evaluate_in_worker(env, source, tool, input);
+    if !matches!(
+        result,
+        Err(WorkerPolicyError::Invalid(policy::PolicyDecodeError::Toml(
+            _
+        )))
+    ) {
+        return result;
+    }
+    let Some(projected) = legacy_toml.call(source.to_owned())? else {
+        return result;
+    };
+    policy::evaluate_in_worker(env, &projected, tool, input).map_err(|error| match error {
+        WorkerPolicyError::Invalid(policy::PolicyDecodeError::Toml(_)) => WorkerPolicyError::Host(
+            napi::Error::from_reason("Could not represent legacy permission policy"),
+        ),
+        _ => error,
     })
 }
 
