@@ -78,9 +78,14 @@ type PromptComponent = {
 };
 
 /** A ctx whose TUI prompt captures the component and feeds it the given key inputs. */
-function promptingCtx(project: string, keys: string[]): unknown {
+function promptingCtx(
+  project: string,
+  keys: string[],
+  signal?: AbortSignal,
+): unknown {
   return {
     cwd: project,
+    signal,
     hasUI: true,
     mode: "tui",
     sessionId: "edit-denial-test",
@@ -152,6 +157,24 @@ test("a denied edit with steering embeds the reason in the invocation-bound resu
       [],
       "denial steering belongs in the invocation-bound result, not a floating steer message",
     );
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("an aborted compatibility Bash review blocks without attributing a denial to the user", async () => {
+  const harness = await denialHarness();
+  try {
+    const result = await harness.toolCall(
+      { toolName: "bash", input: { command: "printf fixture" } },
+      promptingCtx(harness.project, [], AbortSignal.abort()),
+    );
+
+    assert.deepEqual(result, {
+      block: true,
+      reason: "Permission review for bash was cancelled.",
+    });
+    assert.deepEqual(harness.steerMessages, []);
   } finally {
     harness.cleanup();
   }
