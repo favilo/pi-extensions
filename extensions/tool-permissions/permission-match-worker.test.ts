@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   evaluatePermissionPolicy,
+  evaluateScopedPolicies,
   matchPermissionPattern,
   PermissionMatchError,
 } from "./permission-match-worker.ts";
@@ -27,6 +28,36 @@ test("policy deadline fails before a deny can fall through to an allow", async (
   assert.equal(await evaluatePermissionPolicy(astral, budget), "deny");
   const scalar = { ...policy, input: { nested: { query: "a" } } };
   assert.equal(await evaluatePermissionPolicy(scalar, budget), "allow");
+});
+
+test("one policy worker skips Ask, stops at a decisive scope, and identifies reached diagnostics", async () => {
+  const initial = { tool: "fixture", input: { nested: { query: "😀" } } };
+  const ask = { source: "[permissions.fixture]" };
+  const deny = { source: policy.source };
+  const malformed = { source: "[permissions.fixture" };
+  for (const diagnostic of [malformed, {}]) {
+    assert.deepEqual(
+      await evaluateScopedPolicies(
+        { ...initial, sources: [ask, deny, diagnostic] },
+        budget,
+      ),
+      { kind: "decision", decision: "deny" },
+    );
+    assert.deepEqual(
+      await evaluateScopedPolicies(
+        { ...initial, sources: [ask, diagnostic, deny] },
+        budget,
+      ),
+      { kind: "diagnostic", index: 1 },
+    );
+  }
+  await assertMatchFailure(
+    evaluateScopedPolicies(
+      { ...initial, sources: [ask, deny] },
+      { timeoutMs: 1 },
+    ),
+    "timeout",
+  );
 });
 
 async function assertMatchFailure(
