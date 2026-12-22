@@ -82,6 +82,7 @@ import {
   type NativeReviewIntent,
 } from "./native-registration-loader.ts";
 import { fatalNativeEngineUnavailable } from "./native-load-fatal.ts";
+import { evaluateScopedPolicies } from "./permission-match-worker.ts";
 import type {
   PermissionDecision,
   ToolPermissionBoundary,
@@ -2750,6 +2751,12 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
       textRenderer: {
         renderText: (text, width) => new Text(text, 0, 0).render(width),
       },
+      evaluatePolicy: async ({ sources, tool, input, signal }) => ({
+        outcome: await evaluateScopedPolicies(
+          { sources, tool, input },
+          { timeoutMs: 2_000, signal },
+        ),
+      }),
       authorizeToolCall: (event, ctx) =>
         handleCompatibilityToolCall(
           event,

@@ -11,6 +11,8 @@ Replace JavaScript `RegExp` and Rust `regex` in permission-rule evaluation with 
 
 The registered custom-tool fixture exercises the real WASM batch evaluator. A decisive trusted project policy prevents evaluation of a lower-priority user policy; if the project asks, a reached invalid or unreadable user policy reaches the existing warning for that file. A worker timeout blocks before YOLO and is audited separately from a configuration warning.
 
-The production entrypoint does not supply the worker capability yet. Before enabling it, bound concurrent workers and close the legacy TOML compatibility gap. In particular, a policy the old parser accepts must not become an overridable warning that skips an existing deny. Then wire the remaining registered routes, including permission rule validation and saving, before removing the old regex engines from rule evaluation.
+The production entrypoint now uses the bounded worker for registered custom tools, including MCP tools and the finder tools. Up to four workers may run concurrently and up to 64 jobs may wait; the two-second deadline includes queue wait, startup, parsing, and matching. A worker keeps its slot until exit. A worker-local `smol-toml` adapter handles the known legacy metadata cases without evaluating regexes; Rust still validates and evaluates their rules with `regress`.
+
+The remaining authorization routes (Bash, path reads and mutations, and export) have not switched. Wire those routes and permission rule validation and saving before removing the old regex engines from rule evaluation. Verify legacy TOML and scope behavior on each moved route.
 
 The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.

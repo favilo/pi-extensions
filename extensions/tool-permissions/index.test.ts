@@ -1051,7 +1051,7 @@ test("all protected tool families use the scoped decision boundary", () => {
   }
 });
 
-test("find_tools and find_skills policy evaluation matches generic custom-tool behavior", async () => {
+test("find_tools and find_skills policy evaluation matches generic custom-tool behavior", async (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-finders-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -1065,6 +1065,10 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
   const emptyAgentDir = mkdtempSync(
     join(tmpdir(), "pi-permissions-finders-empty-"),
   );
+  t.after(() => {
+    rmSync(agentDir, { recursive: true, force: true });
+    rmSync(emptyAgentDir, { recursive: true, force: true });
+  });
   writeFileSync(
     join(emptyAgentDir, "permissions.toml"),
     stringifyToml({
@@ -1106,14 +1110,14 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
     // 1. Configured allow rule for find_tools allows execution without prompt in headless mode
     const allowResult = await toolCall(
       { toolName: "find_tools", input: { query: "grep" } },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: agentDir, hasUI: false, mode: "json" },
     );
     assert.equal(allowResult, undefined);
 
     // 2. Configured deny rule for find_skills blocks execution
     const denyResult = await toolCall(
       { toolName: "find_skills", input: { query: "tdd" } },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: agentDir, hasUI: false, mode: "json" },
     );
     assert.deepEqual(denyResult, {
       block: true,
@@ -1149,7 +1153,7 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
 
     const unmatchedResult = await emptyHandlers.get("tool_call")!(
       { toolName: "find_tools", input: { query: "unmatched" } },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: emptyAgentDir, hasUI: false, mode: "json" },
     );
     assert.deepEqual(unmatchedResult, {
       block: true,
@@ -1165,14 +1169,11 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
 test("registered Pi MCP tools use regress code-unit matching in the production entrypoint", async (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-mcp-"));
   t.after(() => rmSync(agentDir, { recursive: true, force: true }));
-  writeFileSync(
-    join(agentDir, "permissions.toml"),
-    stringifyToml({
-      permissions: {
-        mcp__notion__notion_search: { allow: [{}], deny: [{ query: "^..$" }] },
-      },
-    }),
-  );
+  const policy = stringifyToml({
+    permissions: {
+      mcp__notion__notion_search: { allow: [{}], deny: [{ query: "^..$" }] },
+    },
+  });
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const handlers = new Map<
@@ -1202,18 +1203,29 @@ test("registered Pi MCP tools use regress code-unit matching in the production e
       getAllTools: () => [{ name: "mcp__notion__notion_search" }],
     } as never);
 
-    const result = await handlers.get("tool_call")!(
-      {
-        toolName: "mcp__notion__notion_search",
-        input: { query: "😀" },
-      },
-      { cwd: agentDir, hasUI: false, mode: "json" },
-    );
-    assert.deepEqual(result, {
-      block: true,
-      reason:
-        "Blocked mcp__notion__notion_search: arguments match a configured deny rule.",
-    });
+    for (const metadata of [
+      "",
+      "metadata = 1e9999\n",
+      "metadata = 1900-02-29\n",
+    ]) {
+      writeFileSync(join(agentDir, "permissions.toml"), metadata + policy);
+      const result = await handlers.get("tool_call")!(
+        {
+          toolName: "mcp__notion__notion_search",
+          input: { query: "😀" },
+        },
+        { cwd: agentDir, hasUI: false, mode: "json" },
+      );
+      assert.deepEqual(
+        result,
+        {
+          block: true,
+          reason:
+            "Blocked mcp__notion__notion_search: arguments match a configured deny rule.",
+        },
+        metadata || "standard TOML",
+      );
+    }
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
