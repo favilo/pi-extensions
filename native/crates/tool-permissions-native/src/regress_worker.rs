@@ -37,6 +37,36 @@ pub enum ScopedPolicyOutcome {
     Diagnostic { index: u32 },
 }
 
+#[derive(Clone, Copy)]
+#[napi(string_enum = "snake_case")]
+pub enum WorkerFailure {
+    Timeout,
+    Cancelled,
+    Unavailable,
+}
+
+impl WorkerFailure {
+    pub(crate) fn from_rejection(value: Unknown) -> Self {
+        use napi::JsValue;
+        match value
+            .coerce_to_object()
+            .and_then(|object| object.get::<String>("kind"))
+        {
+            Ok(Some(kind)) if kind == "timeout" => Self::Timeout,
+            Ok(Some(kind)) if kind == "cancelled" => Self::Cancelled,
+            _ => Self::Unavailable,
+        }
+    }
+
+    pub(crate) fn audit_reason(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Cancelled => "cancelled",
+            Self::Unavailable => "worker_failure",
+        }
+    }
+}
+
 pub(crate) fn evaluate_scopes(
     env: Env,
     sources: &[PolicySource],

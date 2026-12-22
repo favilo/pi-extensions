@@ -7,4 +7,10 @@ Replace JavaScript `RegExp` and Rust `regex` in permission-rule evaluation with 
 3. Exercise the registered authorization path, including a terminal failure while evaluating a deny before an allow, malformed-policy diagnostics, ordering, user/project precedence, and review and save behavior. Budget exhaustion and worker failure must block before YOLO, policy-warning override, or TypeScript delegation. After cancellation, a fresh call must still work.
 4. Inventory intentional changes from current mixed-engine evaluation against the existing policy corpus. Remove the production host regex capability only after parity gates pass. Keep Node `RegExp` as a test oracle, not an authorization fallback.
 
+## Cutover status
+
+The registered custom-tool fixture exercises the real WASM batch evaluator. A decisive trusted project policy prevents evaluation of a lower-priority user policy; if the project asks, a reached invalid or unreadable user policy reaches the existing warning for that file. A worker timeout blocks before YOLO and is audited separately from a configuration warning.
+
+The production entrypoint does not supply the worker capability yet. Before enabling it, bound concurrent workers and close the legacy TOML compatibility gap. In particular, a policy the old parser accepts must not become an overridable warning that skips an existing deny. Then wire the remaining registered routes, including permission rule validation and saving, before removing the old regex engines from rule evaluation.
+
 The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.

@@ -10,7 +10,7 @@ use crate::{
     contract::PermissionDecision,
     lifecycle_callbacks::yolo_mode_enabled,
     policy::{ArgumentPolicy, decision_for_arguments},
-    regress_worker::{PolicySource, ScopedPolicyOutcome},
+    regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure},
 };
 use napi::{
     Env, JsValue, Result, ValueType,
@@ -150,7 +150,7 @@ impl WorkerPolicy {
         node: &NodeHost,
         event: &Object,
         context: &Object,
-        outcome: Option<&ScopedPolicyOutcome>,
+        outcome: std::result::Result<&ScopedPolicyOutcome, WorkerFailure>,
         tui_available: bool,
     ) -> Result<ToolDecision> {
         let Self {
@@ -159,8 +159,8 @@ impl WorkerPolicy {
             snapshots,
         } = self;
         let decision = match outcome {
-            Some(ScopedPolicyOutcome::Decision { decision }) => Some(*decision),
-            Some(ScopedPolicyOutcome::Diagnostic { index }) => {
+            Ok(ScopedPolicyOutcome::Decision { decision }) => *decision,
+            Ok(ScopedPolicyOutcome::Diagnostic { index }) => {
                 if let Some(snapshot) = snapshots.into_iter().nth(*index as usize) {
                     return snapshot.into_diagnostic().into_decision(
                         env,
@@ -171,30 +171,26 @@ impl WorkerPolicy {
                         tui_available,
                     );
                 }
-                None
+                return Ok(worker_denial(
+                    env,
+                    node,
+                    &name,
+                    &cwd,
+                    WorkerFailure::Unavailable,
+                ));
             }
-            None => None,
+            Err(cause) => return Ok(worker_denial(env, node, &name, &cwd, cause)),
         };
         match decision {
-            None => Ok(settle(
-                env,
-                node,
-                &name,
-                &cwd,
-                "deny_policy_worker",
-                Some(WORKER_FAILURE.into()),
-            )),
-            Some(PermissionDecision::Allow) => {
-                Ok(settle(env, node, &name, &cwd, "allow_pattern", None))
-            }
-            Some(PermissionDecision::Deny) => {
+            PermissionDecision::Allow => Ok(settle(env, node, &name, &cwd, "allow_pattern", None)),
+            PermissionDecision::Deny => {
                 let reason = format!("Blocked {name}: arguments match a configured deny rule.");
                 Ok(settle(env, node, &name, &cwd, "deny_pattern", Some(reason)))
             }
-            Some(PermissionDecision::Ask) if yolo_mode_enabled(node, env)? => {
+            PermissionDecision::Ask if yolo_mode_enabled(node, env)? => {
                 Ok(settle(env, node, &name, &cwd, "allow_pattern", None))
             }
-            Some(PermissionDecision::Ask) => unmatched(
+            PermissionDecision::Ask => unmatched(
                 env,
                 node,
                 CustomReviewRequest {
@@ -208,6 +204,27 @@ impl WorkerPolicy {
             ),
         }
     }
+}
+
+fn worker_denial(
+    env: Env,
+    node: &NodeHost,
+    name: &str,
+    cwd: &str,
+    cause: WorkerFailure,
+) -> ToolDecision {
+    append_permission_record(
+        env,
+        node,
+        json!({
+            "tool": name, "cwd": cwd, "decision": "deny_policy_worker", "reason": cause.audit_reason(),
+        }),
+    );
+    let reason = match cause {
+        WorkerFailure::Cancelled => "Permission policy evaluation was cancelled.",
+        _ => WORKER_FAILURE,
+    };
+    ToolDecision::Deny(reason.into())
 }
 
 struct CustomReviewRequest<'call, 'js> {

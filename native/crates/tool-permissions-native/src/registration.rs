@@ -1,6 +1,6 @@
 use crate::contract::{NativeOperation, NativeRegistrationRequest, NativeRegistrationResponse};
 use crate::interactive::preview::SessionPreviews;
-use crate::regress_worker::{PolicySource, ScopedPolicyOutcome};
+use crate::regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure};
 use crate::tool_call::{
     AuthorizationRoute, ResultState, ToolCallId, ToolDecision, custom, export, path,
     review::TuiPresenter,
@@ -248,6 +248,7 @@ type PolicyWorkerPromise = PromiseRaw<'static, PolicyWorkerReply>;
 #[napi(object)]
 pub struct PolicyWorkerReply {
     pub outcome: Option<ScopedPolicyOutcome>,
+    pub failure: Option<WorkerFailure>,
 }
 
 struct ToolAuthorization {
@@ -466,7 +467,10 @@ impl ToolAuthorization {
                 &authorization.node,
                 &event,
                 &context,
-                reply.outcome.as_ref(),
+                match (&reply.outcome, reply.failure) {
+                    (Some(outcome), None) => Ok(outcome),
+                    (_, failure) => Err(failure.unwrap_or(WorkerFailure::Unavailable)),
+                },
                 authorization.tui.is_some(),
             )?;
             let pending = authorization.present(
@@ -481,8 +485,12 @@ impl ToolAuthorization {
                 Ok,
             )
         })?;
-        let pending =
-            pending.catch(|_: CallbackContext<Unknown>| Ok(PolicyWorkerReply { outcome: None }))?;
+        let pending = pending.catch(|error: CallbackContext<Unknown>| {
+            Ok(PolicyWorkerReply {
+                outcome: None,
+                failure: Some(WorkerFailure::from_rejection(error.value)),
+            })
+        })?;
         let then: Function<Function<PolicyWorkerReply, PendingToolCall>, PendingToolCall> =
             pending.get_named_property("then")?;
         let result = then.apply(pending, resume.bind(call)?)?;
