@@ -15,6 +15,14 @@ export class PermissionMatchError extends Error {
   }
 }
 
+export class WorkerAdmission {
+  constructor(_maxActive: number, _maxWaiting: number) {}
+
+  async acquire(_deadline: number, _signal?: AbortSignal): Promise<() => void> {
+    return () => {};
+  }
+}
+
 export type PermissionPolicyDecision =
   "allow" | "deny" | "ask" | "invalid_policy";
 
