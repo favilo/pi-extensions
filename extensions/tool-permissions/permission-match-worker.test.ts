@@ -60,6 +60,23 @@ test("one policy worker skips Ask, stops at a decisive scope, and identifies rea
   );
 });
 
+test("legacy TOML metadata cannot hide a deny from regress", async () => {
+  for (const metadata of ["1e9999", "1900-02-29"]) {
+    const outcome = await evaluateScopedPolicies(
+      {
+        sources: [
+          { source: `metadata = ${metadata}\n${policy.source}` },
+          { source: "[permissions.fixture]\nallow = [{}]\n" },
+        ],
+        tool: "fixture",
+        input: { nested: { query: "😀" } },
+      },
+      budget,
+    );
+    assert.deepEqual(outcome, { kind: "decision", decision: "deny" }, metadata);
+  }
+});
+
 async function assertMatchFailure(
   result: Promise<unknown>,
   kind: PermissionMatchError["kind"],
