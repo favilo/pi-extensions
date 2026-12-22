@@ -1409,6 +1409,56 @@ allow = [{}]
   });
 });
 
+test("the worker preserves project precedence and presents the reached user policy diagnostic", async (t) => {
+  const tool = "mcp__fixture__lookup";
+  const { evaluateScopedPolicies } =
+    await import("./permission-match-worker.ts");
+  const reviews: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    registeredTools: [tool],
+    trustProject: true,
+    evaluatePolicy: async ({ sources, tool, input, signal }) => {
+      const outcome = await evaluateScopedPolicies(
+        { sources: sources.map((source) => ({ source })), tool, input },
+        { timeoutMs: 5_000, signal },
+      );
+      return outcome.kind === "decision"
+        ? { decision: outcome.decision }
+        : { decision: undefined, diagnosticIndex: outcome.index };
+    },
+    async presentPermissionReview(review) {
+      reviews.push(review);
+      return { decision: "deny" };
+    },
+  });
+  const directory = join(fixture.root, "project", "nested", ".pi");
+  mkdirSync(directory);
+  const projectPolicy = join(directory, "permissions.toml");
+  const userPolicy = join(fixture.root, "permissions.toml");
+  writeFileSync(projectPolicy, `[permissions.${tool}]\nallow = [{}]\n`);
+  writeFileSync(userPolicy, "[permissions.fixture");
+  const context = { mode: "tui", hasUI: true };
+  assert.deepEqual(await fixture.callTool(tool, {}, context), {
+    result: undefined,
+    delegated: false,
+  });
+  assert.deepEqual(reviews, []);
+
+  writeFileSync(projectPolicy, `[permissions.${tool}]\n`);
+  assert.deepEqual(await fixture.callTool(tool, {}, context), {
+    result: {
+      block: true,
+      reason:
+        "Tool call blocked because the permission policy could not be read.",
+    },
+    delegated: false,
+  });
+  assert.equal(reviews.length, 1);
+  const record = fixture.readAuditRecords().at(-1);
+  assert.equal(record?.decision, "deny_policy_error");
+  assert.equal(record?.path, userPolicy);
+});
+
 test("Rust applies custom-tool policy only to tools registered with Pi", async (t) => {
   const registeredTools = ["mcp__fixture__lookup"];
   const fixture = createExportFixture(t, { registeredTools, yolo: true });
