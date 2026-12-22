@@ -16,12 +16,77 @@ export class PermissionMatchError extends Error {
 }
 
 export class WorkerAdmission {
-  constructor(_maxActive: number, _maxWaiting: number) {}
+  private active = 0;
+  private readonly waiting = new Set<() => void>();
 
-  async acquire(_deadline: number, _signal?: AbortSignal): Promise<() => void> {
-    return () => {};
+  constructor(
+    private readonly maxActive: number,
+    private readonly maxWaiting: number,
+  ) {
+    if (
+      !Number.isSafeInteger(maxActive) ||
+      maxActive < 1 ||
+      !Number.isSafeInteger(maxWaiting) ||
+      maxWaiting < 0
+    ) {
+      throw new RangeError("Invalid permission worker capacity");
+    }
+  }
+
+  async acquire(deadline: number, signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw new PermissionMatchError("cancelled");
+    if (deadline <= performance.now())
+      throw new PermissionMatchError("timeout");
+    if (this.active < this.maxActive) return this.reserve();
+    if (this.waiting.size >= this.maxWaiting)
+      throw new PermissionMatchError("worker_failure");
+    return new Promise((resolve, reject) => {
+      const forget = () => {
+        this.waiting.delete(grant);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      };
+      const abort = () => {
+        forget();
+        reject(new PermissionMatchError("cancelled"));
+      };
+      const timeout = () => {
+        forget();
+        reject(new PermissionMatchError("timeout"));
+      };
+      const grant = () => {
+        if (signal?.aborted) return abort();
+        if (deadline <= performance.now()) return timeout();
+        forget();
+        resolve(this.reserve());
+      };
+      const timer = setTimeout(
+        timeout,
+        Math.ceil(deadline - performance.now()),
+      );
+      this.waiting.add(grant);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort();
+    });
+  }
+
+  private reserve(): () => void {
+    this.active++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active--;
+      while (this.active < this.maxActive) {
+        const next = this.waiting.values().next().value;
+        if (!next) break;
+        next();
+      }
+    };
   }
 }
+
+const admission = new WorkerAdmission(4, 64);
 
 export type PermissionPolicyDecision =
   "allow" | "deny" | "ask" | "invalid_policy";
@@ -115,6 +180,11 @@ async function runWorker<T>(
     throw new PermissionMatchError("timeout");
   }
   const deadline = performance.now() + timeoutMs;
+  const release = await admission.acquire(deadline, signal);
+  if (signal?.aborted || performance.now() >= deadline) {
+    release();
+    throw new PermissionMatchError(signal?.aborted ? "cancelled" : "timeout");
+  }
   return new Promise((resolve, reject) => {
     let worker: Worker;
     try {
@@ -126,6 +196,7 @@ async function runWorker<T>(
         },
       );
     } catch {
+      release();
       reject(new PermissionMatchError("worker_failure"));
       return;
     }
@@ -144,10 +215,14 @@ async function runWorker<T>(
     const failed = () => finish(new PermissionMatchError("worker_failure"));
     const timer = setTimeout(
       timeout,
-      Math.max(0, deadline - performance.now()),
+      Math.max(0, Math.ceil(deadline - performance.now())),
     );
     worker.on("error", failed);
-    worker.once("exit", failed);
+    worker.once("exit", () => {
+      // A cancelled job still occupies its slot until the thread has stopped.
+      release();
+      failed();
+    });
     worker.once("message", (result: unknown) => {
       if (signal?.aborted) return abort();
       if (performance.now() >= deadline) return timeout();
