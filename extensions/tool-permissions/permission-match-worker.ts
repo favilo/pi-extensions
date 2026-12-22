@@ -15,6 +15,25 @@ export class PermissionMatchError extends Error {
   }
 }
 
+export type PermissionPolicyDecision =
+  | "allow"
+  | "deny"
+  | "ask"
+  | "invalid_policy";
+
+export type PermissionPolicyRequest = {
+  source: string;
+  tool: string;
+  input: unknown;
+};
+
+export async function evaluatePermissionPolicy(
+  _request: PermissionPolicyRequest,
+  _options: PermissionMatchOptions,
+): Promise<PermissionPolicyDecision> {
+  throw new PermissionMatchError("worker_failure");
+}
+
 export async function matchPermissionPattern(
   pattern: string,
   subject: string,
