@@ -17,8 +17,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p "$scratch/agent" "$scratch/project"
-jq -n '{"tui.input.submit": "ctrl+y", "tui.input.newLine": "enter", "tui.editor.yank": []}' \
-  > "$scratch/agent/keybindings.json"
+jq -n '{
+  "tui.input.submit": "ctrl+y", "tui.input.newLine": "enter", "tui.editor.yank": [],
+  "app.interrupt": "f12", "app.editor.external": [], "tui.altScreen.searchNext": "enter"
+}' > "$scratch/agent/keybindings.json"
 TUI_SUBMIT_KEY=Ctrl+Y
 cat > "$scratch/editor" <<'EOF'
 #!/bin/sh
@@ -85,7 +87,9 @@ wait_for 'Fixture turn finished'
 
 submit 'Cancel this review'
 wait_for 'Allow bash command?'
-press Ctrl+G
+press Escape
+wait_for 'Allow bash command?'
+press F12
 wait_for 'Operation aborted'
 wait_for --gone 'Allow bash command?'
 assert_tool_did_not_run

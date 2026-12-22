@@ -22,6 +22,8 @@ const {
 }: {
   createAssistantMessageEventStream(): Stream;
 } = await import(resolveFrom("@earendil-works/pi-ai", piEntry));
+const { matchesKey }: typeof import("@earendil-works/pi-tui") =
+  await import(resolveFrom("@earendil-works/pi-tui", piEntry));
 
 const SMOKE_HELP = [
   'Offline Pi fixture. Type `fixture-tool TOOL_NAME {"argument":"value"}` to call a loaded tool.',
@@ -87,9 +89,9 @@ function registerPermissionSmokeTools(pi: ExtensionAPI) {
     },
   });
   pi.on("session_start", (_event, ctx) => {
-    // Cancel the real agent operation even while the custom review owns input.
+    // The smoke sends F12 directly to exercise a host abort while the review owns input.
     ctx.ui.onTerminalInput((data) => {
-      if (data !== "\x07") return;
+      if (!matchesKey(data, "f12")) return;
       ctx.abort();
       return { consume: true };
     });
