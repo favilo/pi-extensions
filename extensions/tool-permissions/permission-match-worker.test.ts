@@ -1,11 +1,13 @@
 import "../test-support/forbid-fetch.ts";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import test from "node:test";
 import {
   evaluatePermissionPolicy,
   evaluateScopedPolicies,
   matchPermissionPattern,
   PermissionMatchError,
+  WorkerAdmission,
 } from "./permission-match-worker.ts";
 
 const budget = { timeoutMs: 5_000 };
@@ -85,6 +87,30 @@ async function assertMatchFailure(
     return error instanceof PermissionMatchError && error.kind === kind;
   });
 }
+
+test("worker admission bounds the queue and consumes the caller's deadline", async () => {
+  const admission = new WorkerAdmission(1, 1);
+  const deadline = () => performance.now() + 5_000;
+  const release = await admission.acquire(deadline());
+  try {
+    const expiresInQueue = admission.acquire(performance.now() + 100);
+    await Promise.all([
+      assertMatchFailure(expiresInQueue, "timeout"),
+      assertMatchFailure(admission.acquire(deadline()), "worker_failure"),
+    ]);
+    const abort = new AbortController();
+    const cancelled = assertMatchFailure(
+      admission.acquire(deadline(), abort.signal),
+      "cancelled",
+    );
+    abort.abort();
+    await cancelled;
+  } finally {
+    release();
+  }
+  const next = await admission.acquire(deadline());
+  next();
+});
 
 test("the isolated bundled matcher preserves ECMAScript code-unit semantics", async () => {
   assert.equal(await matchPermissionPattern("^..$", "😀", budget), "match");
