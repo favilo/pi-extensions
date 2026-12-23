@@ -1,4 +1,12 @@
-# Security Review — e03s01 Trusted Hierarchical Project Permissions
+# Security Review — permission authorization
+
+## e19s09 / e19s11 partial cutover
+
+- Scope: `fdf12390..820afd99`; registered tool authorization, review lifecycle, and edited-rule storage.
+- Reviewed the policy inputs and reached-scope ordering, worker deadline and cancellation, decision handoff, and approval receipt after rule persistence. The worker evaluates policy data; it does not execute requested tools. The main thread treats worker errors, unexpected outcomes, and unavailable worker-backed routes as blocks, not as permission grants. Project trust, containment, and `.aiignore` checks remain in Rust. Edited rules reach registered persistence only through validation and a live review; no late reply can approve a closed review.
+- No release-blocking finding identified in the reviewed scope. This does not certify the deferred subagent boundary, legacy no-worker API, or WASM trap recovery.
+
+## e03s01 Trusted Hierarchical Project Permissions
 
 - Reviewed: 2026-07-30T17:36:00Z
 - Scope: working-tree changes for e03s01
