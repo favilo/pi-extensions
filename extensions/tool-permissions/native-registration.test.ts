@@ -1039,14 +1039,28 @@ test("Rust validates and saves an edited lookahead with the bounded worker", asy
   const openedFiles: string[] = [];
   const renderedHints: string[] = [];
   const saveNotices: unknown[] = [];
+  let reportLateValidation!: (signal: AbortSignal) => void;
+  const lateValidation = new Promise<AbortSignal>((resolve) => {
+    reportLateValidation = resolve;
+  });
+  let releaseLateReply!: () => void;
+  const holdLateReply = new Promise<void>((resolve) => {
+    releaseLateReply = resolve;
+  });
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
-    evaluatePolicy: async ({ signal, ...request }) => ({
-      outcomes: await evaluatePolicyBatch(request, {
+    evaluatePolicy: async ({ signal, ...request }) => {
+      const outcomes = await evaluatePolicyBatch(request, {
         timeoutMs: 5_000,
         signal,
-      }),
-    }),
+      });
+      if (request.tool === "write" && openedFiles.length === 2) {
+        assert.ok(signal);
+        reportLateValidation(signal);
+        await holdLateReply;
+      }
+      return { outcomes };
+    },
     async presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
       const painter = {
@@ -1127,7 +1141,6 @@ test("Rust validates and saves an edited lookahead with the bounded worker", asy
               assert.match(buffer, /# Scope: user/);
               assert.match(buffer, /\{"query":"\(\?!\)"\}/);
               const late = openedFiles.length === 2;
-              if (late) controller.abort();
               writeFileSync(
                 path,
                 `# Edited rule\n\n{"query":"${late ? "^late$" : "(?=fixture)^fixture$"}"}\n`,
@@ -1169,7 +1182,7 @@ test("Rust validates and saves an edited lookahead with the bounded worker", asy
   const saved = readFileSync(policyPath, "utf8");
   assert.ok(saved.includes('query = "(?=fixture)^fixture$"'));
 
-  const cancelled = await fixture.callTool(
+  const pending = fixture.callTool(
     tool,
     { query: "late" },
     {
@@ -1179,6 +1192,15 @@ test("Rust validates and saves an edited lookahead with the bounded worker", asy
       signal: controller.signal,
     },
   );
+  const validationSignal = await Promise.race([
+    lateValidation,
+    pending.then(() => assert.fail("review settled before rule validation")),
+  ]);
+  assert.equal(existsSync(openedFiles[1]), true);
+  controller.abort();
+  const cancelled = await pending;
+  assert.equal(validationSignal.aborted, true);
+  releaseLateReply();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(cancelled, {
     result: {

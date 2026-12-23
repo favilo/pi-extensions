@@ -7,11 +7,12 @@ use pi_api::{NodeHost, ProjectConfig, ToolExpansion};
 use std::rc::Rc;
 
 use super::interaction::{
-    PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, SteeringAction, SteeringEditorMode,
-    SteeringNavigation,
+    EditedSave, PromptInteraction, PromptRuleSaveResult, RuleSaveIntent, SteeringAction,
+    SteeringEditorMode, SteeringNavigation,
 };
-use super::rule_editor::{EditedRule, RuleEditorFile, trim_editor_text};
+use super::rule_editor::{EditedRule, RuleEditorFile, RuleValidationMode, trim_editor_text};
 use super::rule_target::RegisteredRule;
+use super::rule_validation::ValidatedEditedRule;
 use crate::rule_save::destination::PolicyScope;
 
 #[derive(Clone, Copy)]
@@ -174,13 +175,13 @@ impl RulePersistence {
         interaction: &PromptInteraction,
         intent: RuleSaveIntent,
         scope: PolicyScope,
-        rule_json: Option<String>,
+        edited: Option<EditedSave>,
     ) -> Result<()> {
         let result = interaction.persist_registered_rule(
             env,
             intent,
             scope,
-            rule_json,
+            edited,
             &self.node,
             &self.project,
         );
@@ -465,10 +466,12 @@ impl InputHost {
         let reporting = Rc::clone(self);
         let report_target = interaction.clone();
         let mut saved = pending.then(move |reply| {
-            if reply.value && saving.active(reply.env, &editing)? {
-                saving.save_edited_file(reply.env, &editing, scope, &read_file)?;
-            }
-            Ok(())
+            let validation = if reply.value && saving.active(reply.env, &editing)? {
+                saving.save_edited_file(reply.env, &editing, scope, &read_file)?
+            } else {
+                PromiseRaw::resolve(&reply.env, ())?
+            };
+            Ok(validation.to_unknown())
         })?;
         saved
             .finally(move |env| {
@@ -500,38 +503,81 @@ impl InputHost {
     }
 
     fn save_edited_file(
-        &self,
+        self: &Rc<Self>,
         env: Env,
         interaction: &PromptInteraction,
         scope: PolicyScope,
         file: &RuleEditorFile,
-    ) -> Result<()> {
+    ) -> Result<PromiseRaw<'static, ()>> {
         let Some(activated) = self.activated() else {
-            return Ok(());
+            return PromiseRaw::resolve(&env, ());
         };
-        let rule = file.read(env, activated.persistence.node.file_system())?;
+        let worker = interaction.rule_worker();
+        let mode = if worker.is_some() {
+            RuleValidationMode::BoundedWorker
+        } else {
+            RuleValidationMode::Compatibility
+        };
+        let rule = file.read(env, activated.persistence.node.file_system(), mode)?;
         if !self.active(env, interaction)? {
-            return Ok(());
+            return PromiseRaw::resolve(&env, ());
         }
         match rule {
             EditedRule::Rule(rule) => {
-                interaction.take_saved_approval();
-                activated.persistence.save(
-                    env,
-                    interaction,
-                    RuleSaveIntent::Edited,
-                    scope,
-                    Some(rule),
-                )?;
-                self.complete_saved_review(env, interaction, activated, scope, None)
+                if let Some(worker) = worker {
+                    let saving = Rc::clone(self);
+                    let editing = interaction.clone();
+                    return worker.check(env, &rule)?.then(move |reply| {
+                        if let Some(rule) = ValidatedEditedRule::accept(rule, &reply.value) {
+                            saving.persist_edited_rule(
+                                reply.env,
+                                &editing,
+                                scope,
+                                EditedSave::Validated(rule),
+                            )?;
+                        } else if saving.active(reply.env, &editing)?
+                            && let Some(activated) = saving.activated()
+                        {
+                            activated.editor.report(
+                                reply.env,
+                                "Could not validate the edited permission rule. No rule was saved."
+                                    .to_owned(),
+                                EditorNoticeLevel::Warning,
+                            )?;
+                        }
+                        Ok(())
+                    });
+                }
+                self.persist_edited_rule(env, interaction, scope, EditedSave::Compatibility(rule))?;
             }
             EditedRule::IncompleteDraft => activated.editor.report(
                 env,
                 "Provide at least one regex and remove unused placeholders.".to_owned(),
                 EditorNoticeLevel::Warning,
-            ),
-            EditedRule::None => Ok(()),
+            )?,
+            EditedRule::None => {}
         }
+        PromiseRaw::resolve(&env, ())
+    }
+
+    fn persist_edited_rule(
+        &self,
+        env: Env,
+        interaction: &PromptInteraction,
+        scope: PolicyScope,
+        rule: EditedSave,
+    ) -> Result<()> {
+        let Some(activated) = self.activated() else {
+            return Ok(());
+        };
+        if !self.active(env, interaction)? {
+            return Ok(());
+        }
+        interaction.take_saved_approval();
+        activated
+            .persistence
+            .save(env, interaction, RuleSaveIntent::Edited, scope, Some(rule))?;
+        self.complete_saved_review(env, interaction, activated, scope, None)
     }
 }
 

@@ -333,11 +333,10 @@ test(
     writeFileSync(program, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     process.env.VISUAL = program;
     try {
-      let notifyEditorExited!: () => void;
-      const editorExited = new Promise<void>((resolve) => {
-        notifyEditorExited = resolve;
+      let reportFailure!: (message: string) => void;
+      const failure = new Promise<string>((resolve) => {
+        reportFailure = resolve;
       });
-      const messages: string[] = [];
       let settled = false;
       const pending = harness
         .toolCall(
@@ -352,9 +351,11 @@ test(
             {
               requestRender() {},
               stop() {},
-              start: notifyEditorExited,
+              start() {},
             },
-            (message) => messages.push(message),
+            (message) => {
+              if (message.includes("Could not save")) reportFailure(message);
+            },
           ),
         )
         .then((result) => {
@@ -367,19 +368,18 @@ test(
       mkdirSync(target);
       const prompt = harness.prompts[0];
       prompt.handleInput("\x1b[101;6u");
-      await editorExited;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      const message = await Promise.race([
+        failure,
+        pending.then(() =>
+          assert.fail("review settled before reporting failure"),
+        ),
+      ]);
       const settledBeforeDenial = settled;
       prompt.handleInput(CTRL_D);
       const result = await pending;
       assert.equal(settledBeforeDenial, false);
       assert.equal((result as { block: boolean }).block, true);
-      assert.ok(
-        messages.some(
-          (message) =>
-            message.includes("Could not save") && message.includes(target),
-        ),
-      );
+      assert.ok(message.includes(target));
     } finally {
       if (previousVisual === undefined) delete process.env.VISUAL;
       else process.env.VISUAL = previousVisual;

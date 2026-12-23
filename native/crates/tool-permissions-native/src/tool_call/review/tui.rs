@@ -6,7 +6,9 @@ use super::{
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
 use crate::interactive::preview::{PreviewCleanup, SessionPreviews, bind_placement};
-use crate::prompt::{CancellationCause, PromptInteraction, QueuedPrompt, RegisteredRule};
+use crate::prompt::{
+    CancellationCause, PromptInteraction, QueuedPrompt, RegisteredRule, RuleWorker,
+};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
 use napi::bindgen_prelude::{
@@ -43,6 +45,7 @@ pub(crate) struct TuiPresenter {
     present_review: FunctionRef<ReviewArguments, ReviewPromise>,
     result_state: Arc<Mutex<ResultState>>,
     previews: Option<SessionPreviews>,
+    rule_worker: Option<RuleWorker>,
 }
 
 pub(crate) enum TuiReview {
@@ -184,6 +187,7 @@ impl TuiPresenter {
             present_review: present.bind(source)?.create_ref()?,
             result_state,
             previews,
+            rule_worker: RuleWorker::from_bridge(&source)?,
         }))
     }
 
@@ -197,6 +201,10 @@ impl TuiPresenter {
         cleanup: PreviewCleanup,
     ) -> Result<Object<'env>> {
         let mut activated = Object::new(env)?;
+        let interaction = match &self.rule_worker {
+            Some(worker) => interaction.with_rule_worker(worker.bind(*env, signal)?),
+            None => interaction,
+        };
         activated.set_named_property("signal", signal)?;
         activated.set_named_property("interaction", interaction.clone().into_instance(env)?)?;
         activated.set_named_property(

@@ -2,6 +2,7 @@ use super::presenter::SubscribeCancellation;
 use super::renderer::PromptRenderModel;
 use super::rule_editor::RuleEditorBuffer;
 use super::rule_target::{RegisteredRule, RegisteredRuleSave, SaveInput};
+use super::rule_validation::{BoundRuleWorker, ValidatedEditedRule};
 use crate::PromptQueueDecision;
 use crate::rule_save::destination::{PolicyScope, TargetError};
 use crate::{policy, rule_save};
@@ -91,6 +92,18 @@ pub struct PromptRuleSaveResult {
 #[derive(Clone, Default)]
 pub struct PromptInteraction {
     state: Arc<PromptState>,
+    rule_worker: Option<BoundRuleWorker>,
+}
+
+pub(super) enum EditedSave {
+    Compatibility(String),
+    Validated(ValidatedEditedRule),
+}
+
+#[derive(Clone, Copy)]
+enum RuleStorage {
+    Compatibility,
+    NativeValidated,
 }
 
 #[derive(Clone)]
@@ -134,7 +147,17 @@ impl PromptInteraction {
                 }),
                 ..PromptState::default()
             }),
+            rule_worker: None,
         }
+    }
+
+    pub(crate) fn with_rule_worker(mut self, worker: BoundRuleWorker) -> Self {
+        self.rule_worker = Some(worker);
+        self
+    }
+
+    pub(super) fn rule_worker(&self) -> Option<&BoundRuleWorker> {
+        self.rule_worker.as_ref()
     }
 
     pub(crate) fn preview_review(&self) -> PreviewReview {
@@ -236,7 +259,14 @@ impl PromptInteraction {
         node_host: Object,
         project_config: Object,
     ) -> PromptRuleSaveResult {
-        self.persist_rule_with(env, intent, request, || {
+        if self.rule_worker.is_some() {
+            return PromptRuleSaveResult {
+                outcome: RuleSaveOutcome::Inactive,
+                destination: None,
+                count: 0,
+            };
+        }
+        self.persist_rule_with(env, intent, request, RuleStorage::Compatibility, || {
             let host = NodeHost::from_host(&node_host).map_err(|_| RuleSaveOutcome::Failed)?;
             let project =
                 ProjectConfig::from_host(&project_config).map_err(|_| RuleSaveOutcome::Failed)?;
@@ -249,10 +279,32 @@ impl PromptInteraction {
         env: Env,
         intent: RuleSaveIntent,
         scope: PolicyScope,
-        rule_json: Option<String>,
+        edited: Option<EditedSave>,
         host: &NodeHost,
         project: &ProjectConfig,
     ) -> PromptRuleSaveResult {
+        let (rule_json, storage) = match (self.rule_worker.is_some(), edited) {
+            (true, Some(EditedSave::Validated(rule)))
+                if matches!(intent, RuleSaveIntent::Edited) =>
+            {
+                (Some(rule.into_json()), RuleStorage::NativeValidated)
+            }
+            (true, None) if !matches!(intent, RuleSaveIntent::Edited) => {
+                // Rust constructs these patterns by escaping literal paths and commands.
+                (None, RuleStorage::NativeValidated)
+            }
+            (false, Some(EditedSave::Compatibility(rule))) => {
+                (Some(rule), RuleStorage::Compatibility)
+            }
+            (false, None) => (None, RuleStorage::Compatibility),
+            _ => {
+                return PromptRuleSaveResult {
+                    outcome: RuleSaveOutcome::Failed,
+                    destination: None,
+                    count: 0,
+                };
+            }
+        };
         self.persist_rule_with(
             env,
             intent,
@@ -263,6 +315,7 @@ impl PromptInteraction {
                 rule_json,
                 subcommands: None,
             },
+            storage,
             || Ok((host, project)),
         )
     }
@@ -272,6 +325,7 @@ impl PromptInteraction {
         env: Env,
         intent: RuleSaveIntent,
         request: PromptRuleSaveRequest,
+        storage: RuleStorage,
         load_hosts: impl FnOnce() -> Result<(H, P), RuleSaveOutcome>,
     ) -> PromptRuleSaveResult {
         use RuleSaveOutcome::{Failed, Inactive, NoSelection, Untrusted};
@@ -321,7 +375,11 @@ impl PromptInteraction {
                 if !self.can_save_rule(intent) {
                     return Err(Inactive);
                 }
-                rule_save::persist(env, fs, &path, &tool, &rule).map_err(|_| Failed)?;
+                let write = match storage {
+                    RuleStorage::Compatibility => rule_save::persist,
+                    RuleStorage::NativeValidated => rule_save::persist_validated,
+                };
+                write(env, fs, &path, &tool, &rule).map_err(|_| Failed)?;
                 count += 1;
                 saved_pattern = Some(rule);
             }

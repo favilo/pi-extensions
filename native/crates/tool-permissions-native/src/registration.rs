@@ -246,7 +246,7 @@ pub struct PolicyWorkerRequest {
     pub signal: Option<Object<'static>>,
 }
 
-type PolicyWorkerPromise = PromiseRaw<'static, PolicyWorkerReply>;
+pub(crate) type PolicyWorkerPromise = PromiseRaw<'static, PolicyWorkerReply>;
 
 #[napi(object)]
 pub struct PolicyWorkerReply {

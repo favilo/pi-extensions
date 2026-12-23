@@ -21,6 +21,6 @@ Writes and preflighted edits now submit canonical arguments under `permissions.w
 
 Context exports now check only the canonical destination under `permissions.write`. Ordinary subagent result lookups do not start a worker. An unmatched export still requires approval, even inside the project; a worker timeout blocks before any prompt or YOLO.
 
-Permission rule validation and saving have not switched. Use the bounded matcher for edited-rule validation before removing the old regex engines from rule evaluation and the general compatibility authorizer.
+Registered permission reviews now validate edited rules with the bounded worker before saving the exact validated text. A failed check leaves the rule unsaved, and a cancelled review cannot save or approve on a late reply. Rust saves quick rules directly because it constructs them from escaped literals. The standalone save API and general compatibility authorizer still use the old engines.
 
 The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.
