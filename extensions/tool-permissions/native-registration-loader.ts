@@ -3,6 +3,10 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { NativeNodeHost } from "./node-host.ts";
+import type {
+  ScopedPolicyOutcome,
+  PolicyBatchRequest,
+} from "./permission-match-worker.ts";
 import type { PermissionContext, PermissionResult } from "./index.ts";
 import type { PromptInteraction } from "./native-prompt-queue.ts";
 import type { NativeProjectConfig } from "./pi-project-config.ts";
@@ -27,57 +31,18 @@ type NativeRegistrationHost = Pick<
   "on" | "registerCommand" | "registerEntryRenderer"
 >;
 
-type NativePathReviewTool = "read" | "grep" | "find" | "ls" | "write" | "edit";
-
-type NativeDestinationReview = {
-  toolCallId: string;
-  cwd: string;
-  path: string;
+type NativeActivatedReview = {
   title: string;
+  body: string;
+  toolCallId?: string;
   stickyHeader?: string;
-  toolName?: NativePathReviewTool;
-  inputJson?: string;
-  body: string;
   previewText?: string;
-  suggestedPattern: string;
 };
 
-type NativePolicyWarning = {
-  toolCallId: string;
-  cwd: string;
-  path: string;
-  title: string;
-  body: string;
-  diagnostic: string;
-  toolName?: NativePathReviewTool;
+export type NativePermissionReview = {
+  kind: "activated";
+  review: NativeActivatedReview;
 };
-
-type NativeBashReview = {
-  toolCallId: string;
-  cwd: string;
-  command: string;
-  title: string;
-  body: string;
-  inputJson: string;
-  suggestedPattern: string;
-  subcommands: string[];
-};
-
-type NativeCustomReview = {
-  toolCallId: string;
-  cwd: string;
-  customTool: string;
-  title: string;
-  body: string;
-  inputJson?: string;
-  ruleDraft?: Record<string, string>;
-};
-
-export type NativePermissionReview =
-  | { kind: "destination"; review: NativeDestinationReview }
-  | { kind: "policy_warning"; review: NativePolicyWarning }
-  | { kind: "bash"; review: NativeBashReview }
-  | { kind: "custom"; review: NativeCustomReview };
 
 export type NativeReviewActivation = {
   signal: AbortSignal;
@@ -98,7 +63,12 @@ export type NativeReviewIntent = Pick<
   "decision" | "steering"
 >;
 
+type NativePolicyWorkerRequest = PolicyBatchRequest & { signal?: AbortSignal };
+
 export type NativeRegistrationBridge = {
+  evaluatePolicy?(request: NativePolicyWorkerRequest): Promise<{
+    outcomes?: ScopedPolicyOutcome[];
+  }>;
   recordSteering?(toolCallId: string, steering: string): boolean;
   discardSteering?(toolCallId: string): boolean;
   /** Temporary fallback for non-subagent calls Rust cannot settle. */
@@ -122,8 +92,8 @@ export type NativeRegistrationBridge = {
   presentPermissionReview?(
     review: NativePermissionReview,
     context: PermissionContext,
-    activation?: NativeReviewActivation,
-  ): Promise<NativeReviewIntent | PermissionResult>;
+    activation: NativeReviewActivation,
+  ): Promise<NativeReviewIntent>;
   trackPermissionPreview?(
     toolCallId: string,
     review: PromptInteraction,

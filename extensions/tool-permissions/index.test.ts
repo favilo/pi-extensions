@@ -1051,7 +1051,7 @@ test("all protected tool families use the scoped decision boundary", () => {
   }
 });
 
-test("find_tools and find_skills policy evaluation matches generic custom-tool behavior", async () => {
+test("find_tools and find_skills policy evaluation matches generic custom-tool behavior", async (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-finders-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -1065,6 +1065,10 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
   const emptyAgentDir = mkdtempSync(
     join(tmpdir(), "pi-permissions-finders-empty-"),
   );
+  t.after(() => {
+    rmSync(agentDir, { recursive: true, force: true });
+    rmSync(emptyAgentDir, { recursive: true, force: true });
+  });
   writeFileSync(
     join(emptyAgentDir, "permissions.toml"),
     stringifyToml({
@@ -1106,14 +1110,14 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
     // 1. Configured allow rule for find_tools allows execution without prompt in headless mode
     const allowResult = await toolCall(
       { toolName: "find_tools", input: { query: "grep" } },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: agentDir, hasUI: false, mode: "json" },
     );
     assert.equal(allowResult, undefined);
 
     // 2. Configured deny rule for find_skills blocks execution
     const denyResult = await toolCall(
       { toolName: "find_skills", input: { query: "tdd" } },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: agentDir, hasUI: false, mode: "json" },
     );
     assert.deepEqual(denyResult, {
       block: true,
@@ -1149,7 +1153,7 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
 
     const unmatchedResult = await emptyHandlers.get("tool_call")!(
       { toolName: "find_tools", input: { query: "unmatched" } },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
+      { cwd: emptyAgentDir, hasUI: false, mode: "json" },
     );
     assert.deepEqual(unmatchedResult, {
       block: true,
@@ -1162,16 +1166,14 @@ test("find_tools and find_skills policy evaluation matches generic custom-tool b
   }
 });
 
-test("normally registered Pi MCP tools pass through the tool_call permission boundary", async () => {
+test("registered Pi MCP tools use regress code-unit matching in the production entrypoint", async (t) => {
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-mcp-"));
-  writeFileSync(
-    join(agentDir, "permissions.toml"),
-    stringifyToml({
-      permissions: {
-        mcp__notion__notion_search: { allow: [], deny: [{ query: "secret" }] },
-      },
-    }),
-  );
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const policy = stringifyToml({
+    permissions: {
+      mcp__notion__notion_search: { allow: [{}], deny: [{ query: "^..$" }] },
+    },
+  });
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const handlers = new Map<
@@ -1201,25 +1203,263 @@ test("normally registered Pi MCP tools pass through the tool_call permission bou
       getAllTools: () => [{ name: "mcp__notion__notion_search" }],
     } as never);
 
-    const result = await handlers.get("tool_call")!(
-      {
-        toolName: "mcp__notion__notion_search",
-        input: { query: "secret roadmap" },
-      },
-      { cwd: "/tmp/project", hasUI: false, mode: "json" },
-    );
-    assert.deepEqual(result, {
-      block: true,
-      reason:
-        "Blocked mcp__notion__notion_search: arguments match a configured deny rule.",
-    });
+    for (const metadata of [
+      "",
+      "metadata = 1e9999\n",
+      "metadata = 1900-02-29\n",
+    ]) {
+      writeFileSync(join(agentDir, "permissions.toml"), metadata + policy);
+      const result = await handlers.get("tool_call")!(
+        {
+          toolName: "mcp__notion__notion_search",
+          input: { query: "😀" },
+        },
+        { cwd: agentDir, hasUI: false, mode: "json" },
+      );
+      assert.deepEqual(
+        result,
+        {
+          block: true,
+          reason:
+            "Blocked mcp__notion__notion_search: arguments match a configured deny rule.",
+        },
+        metadata || "standard TOML",
+      );
+    }
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   }
 });
 
-test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
+test("production Bash policy applies regress to a denied subcommand before a catch-all allow", async (t) => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pi-bash-regress-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  writeFileSync(
+    join(agentDir, "permissions.toml"),
+    `
+[permissions.bash]
+deny = [{ command = '^printf ..$' }]
+allow = [{}]
+`,
+  );
+  const handlers = new Map<
+    string,
+    (event: unknown, context: unknown) => unknown
+  >();
+  try {
+    const { default: policy } = await import(
+      `./index.ts?bash-regress=${encodeURIComponent(agentDir)}`
+    );
+    policy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: agentDir, hasUI: false, mode: "json" };
+    assert.deepEqual(
+      await call(
+        {
+          toolName: "bash",
+          toolCallId: "bash-batch",
+          input: { command: "printf first | printf 😀" },
+        },
+        context,
+      ),
+      {
+        block: true,
+        reason:
+          'Blocked bash command: subcommand "printf 😀" matches a configured deny rule.',
+      },
+    );
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  }
+});
+
+test("production read-family calls enforce regress on their canonical path", async (t) => {
+  const agentDir = mkdtempSync(join(tmpdir(), "pi-read-regress-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  writeFileSync(
+    join(agentDir, "permissions.toml"),
+    `
+[permissions.read]
+deny = [{ path = '^/.*/..[.]txt$' }]
+allow = [{}]
+`,
+  );
+  writeFileSync(join(agentDir, "😀.txt"), "fixture");
+  const handlers = new Map<
+    string,
+    (event: unknown, context: unknown) => unknown
+  >();
+  try {
+    const { default: policy } = await import(
+      `./index.ts?read-regress=${encodeURIComponent(agentDir)}`
+    );
+    policy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: agentDir, hasUI: false, mode: "json" };
+    for (const tool of ["read", "grep", "find", "ls"]) {
+      const input = { path: "😀.txt" };
+      assert.deepEqual(
+        await call(
+          { toolName: tool, toolCallId: `regress-${tool}`, input },
+          context,
+        ),
+        {
+          block: true,
+          reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+        },
+        tool,
+      );
+      assert.equal(input.path, join(realpathSync(agentDir), "😀.txt"));
+    }
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  }
+});
+
+test("production mutation policy uses regress after write resolution and edit preflight", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-mutation-regress-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const project = join(directory, "project");
+  mkdirSync(project);
+  const target = join(project, "😀.txt");
+  writeFileSync(target, "before\n");
+  writeFileSync(
+    join(directory, "permissions.toml"),
+    `
+[permissions.write]
+deny = [{ path = '^/.*/..[.]txt$' }]
+allow = [{}]
+`,
+  );
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = directory;
+  try {
+    const handlers = new Map<
+      string,
+      (event: unknown, context: unknown) => unknown
+    >();
+    toolPermissionPolicy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: project, hasUI: false, mode: "json" };
+    for (const { tool, input } of [
+      { tool: "write", input: { path: "😀.txt", content: "after\n" } },
+      {
+        tool: "edit",
+        input: {
+          path: "😀.txt",
+          edits: [{ oldText: "before", newText: "after" }],
+        },
+      },
+    ]) {
+      assert.deepEqual(
+        await call(
+          { toolName: tool, toolCallId: `regress-${tool}`, input },
+          context,
+        ),
+        {
+          block: true,
+          reason: `Blocked ${tool}: arguments match a configured deny rule.`,
+        },
+      );
+      assert.equal(input.path, join(realpathSync(project), "😀.txt"));
+      assert.equal(readFileSync(target, "utf8"), "before\n");
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  }
+});
+
+test("production context exports enforce regress on the canonical destination but lookups do not", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-export-regress-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const project = join(directory, "project");
+  mkdirSync(project);
+  writeFileSync(
+    join(directory, "permissions.toml"),
+    `
+[permissions.write]
+deny = [{ path = '^/.*/..[.]json$' }]
+allow = [{}]
+`,
+  );
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = directory;
+  try {
+    const handlers = new Map<
+      string,
+      (event: unknown, context: unknown) => unknown
+    >();
+    toolPermissionPolicy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: project, hasUI: false, mode: "json" };
+    const input = { id: "fixture-child", full_context: "@😀.json" };
+    assert.equal(
+      await call(
+        {
+          toolName: "subagent_result",
+          toolCallId: "plain-lookup",
+          input: { id: input.id },
+        },
+        context,
+      ),
+      undefined,
+    );
+    assert.deepEqual(
+      await call(
+        { toolName: "subagent_result", toolCallId: "regress-export", input },
+        context,
+      ),
+      {
+        block: true,
+        reason: "Blocked write: arguments match a configured deny rule.",
+      },
+    );
+    const target = join(realpathSync(project), "😀.json");
+    assert.equal(input.full_context, target);
+    assert.equal(existsSync(target), false);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  }
+});
+
+test("the native permission prompt renders a write diff exceeding 1000 lines in full", async () => {
   initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
   writeFileSync(
@@ -1261,42 +1501,44 @@ test("the fallback permission prompt renders a write diff exceeding 1000 lines i
       (_, i) => `line ${i}`,
     ).join("\n");
     let rendered = "";
-    const result = await handlers.get("tool_call")!(
-      { toolName: "write", input: { path: "huge.txt", content: hugeContent } },
-      {
-        cwd: project,
-        hasUI: true,
-        mode: "tui",
-        sessionId: "huge-body-session",
-        ui: {
-          custom<T>(
-            factory: (
-              tui: { requestRender(): void },
-              theme: unknown,
-              keybindings: unknown,
-              done: (value: T) => void,
-            ) => {
-              render(width: number): string[];
-              handleInput(input: string): void;
-            },
-          ) {
-            return new Promise<T>((resolve) => {
-              const component = factory(
-                { requestRender() {} },
-                {
-                  fg: (_style: string, text: string) => text,
-                  bold: (text: string) => text,
-                },
-                {},
-                resolve,
-              );
-              rendered = component.render(120).join("\n");
-              queueMicrotask(() => component.handleInput("\x04"));
-            });
+    const write = {
+      toolName: "write",
+      toolCallId: "huge-write-preview",
+      input: { path: "huge.txt", content: hugeContent },
+    };
+    const result = await handlers.get("tool_call")!(write, {
+      cwd: project,
+      hasUI: true,
+      mode: "tui",
+      sessionId: "huge-body-session",
+      ui: {
+        custom<T>(
+          factory: (
+            tui: { requestRender(): void },
+            theme: unknown,
+            keybindings: unknown,
+            done: (value: T) => void,
+          ) => {
+            render(width: number): string[];
+            handleInput(input: string): void;
           },
+        ) {
+          return new Promise<T>((resolve) => {
+            const component = factory(
+              { requestRender() {} },
+              {
+                fg: (_style: string, text: string) => text,
+                bold: (text: string) => text,
+              },
+              {},
+              resolve,
+            );
+            rendered = component.render(120).join("\n");
+            queueMicrotask(() => component.handleInput("\x04"));
+          });
         },
       },
-    );
+    });
 
     assert.deepEqual(result, { block: true, reason: "User denied write." });
     assert.match(rendered, /line 1004/);

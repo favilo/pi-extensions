@@ -93,11 +93,40 @@ pub(crate) fn persist(
     tool: &str,
     rule_json: &str,
 ) -> Result<(), RuleSaveError> {
+    persist_rule(env, fs, destination, tool, AllowRule::parse(rule_json)?)
+}
+
+/// Persist a rule whose regexes were checked by a bound worker or constructed
+/// as escaped literals by the native review. This still validates the shape.
+pub(crate) fn persist_validated(
+    env: Env,
+    fs: &NodeFileSystem,
+    destination: &str,
+    tool: &str,
+    rule_json: &str,
+) -> Result<(), RuleSaveError> {
+    persist_rule(env, fs, destination, tool, AllowRule::decode(rule_json)?)
+}
+
+pub(crate) fn validation_policy(rule_json: &str) -> Result<String, RuleSaveError> {
+    apply(PreparedSave {
+        tool: PermissionTool::Write,
+        rule: AllowRule::decode(rule_json)?,
+        file: PermissionsFile::parse("")?,
+    })
+}
+
+fn persist_rule(
+    env: Env,
+    fs: &NodeFileSystem,
+    destination: &str,
+    tool: &str,
+    rule: AllowRule,
+) -> Result<(), RuleSaveError> {
     if destination.is_empty() {
         return Err(RuleSaveError::Destination);
     }
     let tool = PermissionTool::parse(tool)?;
-    let rule = AllowRule::parse(rule_json)?;
     let source = fs
         .read_file_if_exists(&env, destination, "utf8")?
         .unwrap_or_default();
@@ -166,6 +195,14 @@ impl PermissionTool {
 
 impl AllowRule {
     fn parse(rule_json: &str) -> Result<Self, RuleSaveError> {
+        let rule = Self::decode(rule_json)?;
+        for pattern in rule.0.values().filter_map(Value::as_str) {
+            Regex::new(pattern)?;
+        }
+        Ok(rule)
+    }
+
+    fn decode(rule_json: &str) -> Result<Self, RuleSaveError> {
         let JsonValue::Object(entries) = serde_json::from_str(rule_json)? else {
             return Err(RuleSaveError::RuleShape);
         };
@@ -177,7 +214,6 @@ impl AllowRule {
             if key.is_empty() {
                 return Err(RuleSaveError::RuleKey);
             }
-            Regex::new(&pattern)?;
             rule.insert(key, Value::String(pattern));
         }
         Ok(Self(rule))

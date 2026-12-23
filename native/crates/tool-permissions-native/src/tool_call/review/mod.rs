@@ -7,13 +7,14 @@ pub(crate) use rpc::RpcReview;
 pub(crate) use tui::{TuiPresenter, TuiReview};
 
 use super::{ToolCallId, ToolDecision};
-use crate::contract::PathTrustResponse;
+use crate::{contract::PathTrustResponse, prompt::CancellationCause};
 use napi::bindgen_prelude::{Object, Unknown};
 use napi::{Env, JsValue, Result, ValueType};
 use napi_derive::napi;
-use pi_api::NodeHost;
+use pi_api::{NodeHost, ScopedPi};
 
-#[napi(object)]
+const MISSING_REVIEW_SESSION: &str = "Permission prompt session identity is unavailable.";
+
 pub(crate) struct DestinationReview {
     pub tool_call_id: String,
     pub cwd: String,
@@ -21,20 +22,17 @@ pub(crate) struct DestinationReview {
     pub title: String,
     pub sticky_header: Option<String>,
     pub tool_name: Option<ReviewTool>,
-    pub input_json: Option<String>,
     pub body: String,
     pub preview_text: Option<String>,
     pub suggested_pattern: String,
 }
 
-#[napi(object)]
 pub(crate) struct BashReview {
     pub tool_call_id: String,
     pub cwd: String,
     pub command: String,
     pub title: String,
     pub body: String,
-    pub input_json: String,
     pub suggested_pattern: String,
     pub subcommands: Vec<String>,
 }
@@ -59,7 +57,6 @@ impl BashReview {
             command,
             title: "Allow bash command?".into(),
             body,
-            input_json: input.to_string(),
             subcommands,
         }))
     }
@@ -67,8 +64,11 @@ impl BashReview {
     pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
         Ok(
             match ReviewPresentation::for_context(context, tui_available)? {
-                ReviewPresentation::Confirmation => RpcReview::prepare_bash(context, self)
-                    .map_or(ToolDecision::Delegate, ToolDecision::Rpc),
+                ReviewPresentation::Confirmation(session_id) => {
+                    RpcReview::prepare_bash(session_id, self)
+                        .map_or(ToolDecision::Delegate, ToolDecision::Rpc)
+                }
+                ReviewPresentation::Unavailable(reason) => reason.deny(),
                 ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Bash(self)),
                 ReviewPresentation::Delegate => ToolDecision::Delegate,
             },
@@ -76,14 +76,12 @@ impl BashReview {
     }
 }
 
-#[napi(object)]
 pub(crate) struct CustomReview {
     pub tool_call_id: String,
     pub cwd: String,
     pub custom_tool: String,
     pub title: String,
     pub body: String,
-    pub input_json: Option<String>,
     pub rule_draft: Option<std::collections::HashMap<String, String>>,
 }
 
@@ -91,8 +89,11 @@ impl CustomReview {
     pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
         Ok(
             match ReviewPresentation::for_context(context, tui_available)? {
-                ReviewPresentation::Confirmation => RpcReview::prepare_custom(context, self)
-                    .map_or(ToolDecision::Delegate, ToolDecision::Rpc),
+                ReviewPresentation::Confirmation(session_id) => {
+                    RpcReview::prepare_custom(session_id, self)
+                        .map_or(ToolDecision::Delegate, ToolDecision::Rpc)
+                }
+                ReviewPresentation::Unavailable(reason) => reason.deny(),
                 ReviewPresentation::Tui => ToolDecision::Tui(TuiReview::Custom(self)),
                 ReviewPresentation::Delegate => ToolDecision::Delegate,
             },
@@ -123,6 +124,10 @@ impl ReviewedTarget {
         }
     }
 
+    fn cancellation(&self) -> String {
+        cancelled_review(self.tool())
+    }
+
     fn allows_rule_save(&self) -> bool {
         !matches!(
             self,
@@ -143,6 +148,10 @@ impl ReviewedTarget {
         line[field] = value.as_str().into();
         line
     }
+}
+
+fn cancelled_review(tool: &str) -> String {
+    format!("Permission review for {tool} was cancelled.")
 }
 
 #[napi(string_enum = "snake_case")]
@@ -207,7 +216,6 @@ impl DestinationReview {
             title: "Export subagent result?".into(),
             sticky_header: Some(format!("Path: {display}")),
             tool_name: None,
-            input_json: None,
             preview_text: None,
             body: format!(
                 "Export full versioned child context to a local file.\n\nChild ID: {child}\nTarget: {path}\nOverwrite: {overwrite}"
@@ -221,7 +229,6 @@ impl DestinationReview {
         cwd: &str,
         target: &PathTrustResponse,
         user_policy: &str,
-        input: &serde_json::Value,
         tool: ReviewTool,
     ) -> Result<Option<Self>> {
         let Some(tool_call_id) = review_id(event)? else {
@@ -237,7 +244,6 @@ impl DestinationReview {
             title: format!("Allow external {tool_name} path?"),
             sticky_header: None,
             tool_name: Some(tool),
-            input_json: Some(input.to_string()),
             preview_text: None,
             body: format!(
                 "pi wants to use {tool_name} on a path outside the project directory.\n\nProject: {project}\nPath: {path}\n\nRules are stored under permissions.read in {user_policy}."
@@ -274,7 +280,6 @@ impl DestinationReview {
             title,
             sticky_header,
             tool_name: Some(tool),
-            input_json: Some(input.to_string()),
             body: format!("{prefix}{preview}"),
             preview_text: Some(preview),
             suggested_pattern: exact_pattern(path),
@@ -283,10 +288,11 @@ impl DestinationReview {
 
     pub(super) fn into_review(self, context: &Object, tui_available: bool) -> Result<ToolDecision> {
         match ReviewPresentation::for_context(context, tui_available)? {
-            ReviewPresentation::Confirmation => {
-                Ok(RpcReview::prepare(context, self)
+            ReviewPresentation::Confirmation(session_id) => {
+                Ok(RpcReview::prepare(session_id, self)
                     .map_or(ToolDecision::Delegate, ToolDecision::Rpc))
             }
+            ReviewPresentation::Unavailable(reason) => Ok(reason.deny()),
             ReviewPresentation::Tui => Ok(ToolDecision::Tui(TuiReview::Destination(self))),
             ReviewPresentation::Delegate => Ok(ToolDecision::Delegate),
         }
@@ -294,41 +300,85 @@ impl DestinationReview {
 }
 
 enum ReviewPresentation {
-    Confirmation,
+    Confirmation(String),
+    Unavailable(ReviewUnavailable),
     Tui,
     Delegate,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ReviewUnavailable {
+    #[error("{}", MISSING_REVIEW_SESSION)]
+    Session,
+    #[error("Permission confirmation is unavailable.")]
+    Confirmation,
+    #[error("Permission review UI is unavailable.")]
+    Tui,
+}
+
+impl ReviewUnavailable {
+    fn deny(&self) -> ToolDecision {
+        ToolDecision::Deny(self.to_string().into())
+    }
 }
 
 impl ReviewPresentation {
     fn for_context(context: &Object, tui_available: bool) -> Result<Self> {
         let mode = context.get::<String>("mode")?;
         match mode.as_deref() {
-            Some("rpc") => Ok(Self::Confirmation),
-            Some("tui") => match Self::confirm_only(context, true)? {
-                Self::Delegate if tui_available => Ok(Self::Tui),
-                presentation => Ok(presentation),
-            },
-            _ => Self::confirm_only(context, false),
+            Some("rpc") => Ok(Self::confirmation(context)),
+            Some("tui") => Self::tui(context, tui_available),
+            // Outside TUI/RPC the compatibility presenter only uses ui.confirm.
+            _ => Self::plain_confirmation(context),
         }
     }
 
-    fn confirm_only(context: &Object, is_tui: bool) -> Result<Self> {
+    fn confirmation(context: &Object) -> Self {
+        ScopedPi::session_id(context).map_or(
+            Self::Unavailable(ReviewUnavailable::Session),
+            Self::Confirmation,
+        )
+    }
+
+    fn tui(context: &Object, tui_available: bool) -> Result<Self> {
+        let unavailable = Self::Unavailable(ReviewUnavailable::Tui);
         let Some(ui) = context.get::<Object>("ui")? else {
-            return Ok(Self::Delegate);
+            return Ok(unavailable);
         };
-        // A rich TUI context must keep its richer review, through the native
-        // presenter when present or the compatibility path otherwise.
-        if is_tui
-            && ui
-                .get::<Unknown>("custom")?
-                .is_some_and(|custom| custom.coerce_to_bool().unwrap_or(true))
+        if let Some(custom) = ui.get::<Unknown>("custom")? {
+            if custom.get_type()? == ValueType::Function {
+                return Ok(if tui_available {
+                    Self::Tui
+                } else {
+                    Self::Delegate
+                });
+            }
+            // A truthy custom capability selects the rich UI in TypeScript.
+            // If it is malformed, do not downgrade to a different review.
+            if custom.coerce_to_bool().unwrap_or(true) {
+                return Ok(unavailable);
+            }
+        }
+        if Self::has_confirmation(&ui)? {
+            return Ok(Self::confirmation(context));
+        }
+        Ok(unavailable)
+    }
+
+    fn plain_confirmation(context: &Object) -> Result<Self> {
+        if let Some(ui) = context.get::<Object>("ui")?
+            && Self::has_confirmation(&ui)?
         {
-            return Ok(Self::Delegate);
+            return Ok(Self::confirmation(context));
         }
-        match ui.get::<Unknown>("confirm")? {
-            Some(confirm) if confirm.get_type()? == ValueType::Function => Ok(Self::Confirmation),
-            _ => Ok(Self::Delegate),
-        }
+        Ok(Self::Unavailable(ReviewUnavailable::Confirmation))
+    }
+
+    fn has_confirmation(ui: &Object) -> Result<bool> {
+        Ok(match ui.get::<Unknown>("confirm")? {
+            Some(confirm) => confirm.get_type()? == ValueType::Function,
+            None => false,
+        })
     }
 }
 
@@ -348,7 +398,7 @@ pub(super) enum WarningKind {
 pub(super) enum WarningOutcome {
     AllowOnce,
     Deny,
-    Cancel,
+    Cancel(CancellationCause),
 }
 
 pub(crate) struct PolicyWarning {
@@ -407,10 +457,11 @@ impl PolicyWarning {
             return Ok(ToolDecision::Delegate);
         }
         match ReviewPresentation::for_context(context, tui_available)? {
-            ReviewPresentation::Confirmation => {
-                Ok(RpcReview::prepare_policy_warning(context, event, self)?
+            ReviewPresentation::Confirmation(session_id) => {
+                Ok(RpcReview::prepare_policy_warning(session_id, event, self)?
                     .map_or(ToolDecision::Delegate, ToolDecision::Rpc))
             }
+            ReviewPresentation::Unavailable(reason) => Ok(reason.deny()),
             ReviewPresentation::Tui => Ok(review_id(event)?.map_or(ToolDecision::Delegate, |id| {
                 ToolDecision::Tui(TuiReview::Policy { id, warning: self })
             })),
@@ -429,7 +480,14 @@ impl PolicyWarning {
             (WarningKind::ScopedPolicy, WarningOutcome::AllowOnce) => {
                 ("permissions", "allow_once_policy_warning", None)
             }
-            (WarningKind::ScopedPolicy, _) => (
+            (WarningKind::ScopedPolicy, WarningOutcome::Cancel(_)) => (
+                "permissions",
+                "cancel",
+                Some(
+                    "Permission policy warning was cancelled. The policy could not be read.".into(),
+                ),
+            ),
+            (WarningKind::ScopedPolicy, WarningOutcome::Deny) => (
                 "permissions",
                 "deny_policy_error",
                 Some(
@@ -444,23 +502,25 @@ impl PolicyWarning {
                 "deny",
                 Some(format!("User denied {}.", tool.name())),
             ),
-            (WarningKind::ReadPath(tool), WarningOutcome::Cancel) => (
-                tool.name(),
-                "cancel",
-                Some(format!("User denied {}.", tool.name())),
-            ),
+            (WarningKind::ReadPath(tool), WarningOutcome::Cancel(_)) => {
+                (tool.name(), "cancel", Some(cancelled_review(tool.name())))
+            }
         };
         let mut line = serde_json::json!({
             "tool": tool, "decision": decision, "cwd": self.cwd, "path": self.path,
         });
-        let denial = match self.kind {
-            WarningKind::ScopedPolicy => {
+        let denial = match (self.kind, outcome) {
+            (_, WarningOutcome::Cancel(cause)) => {
+                line["reason"] = cause.audit_reason().into();
+                denial
+            }
+            (WarningKind::ScopedPolicy, _) => {
                 if let Some(reason) = &denial {
                     line["reason"] = reason.as_str().into();
                 }
                 denial
             }
-            WarningKind::ReadPath(_) => {
+            (WarningKind::ReadPath(_), _) => {
                 if let Some(steering) = steering {
                     line["steering"] = steering.into();
                 }

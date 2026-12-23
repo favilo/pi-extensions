@@ -1,4 +1,5 @@
 import "../test-support/forbid-fetch.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,11 @@ import test from "node:test";
 import { stringify as stringifyToml } from "smol-toml";
 
 type ToolCallHandler = (
-  event: { toolName: string; input: Record<string, unknown> },
+  event: {
+    toolName: string;
+    toolCallId?: string;
+    input: Record<string, unknown>;
+  },
   ctx: unknown,
 ) => Promise<unknown>;
 
@@ -30,6 +35,7 @@ const theme = new Proxy(
 );
 
 async function denialHarness(): Promise<Harness> {
+  initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-edit-denial-agent-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -78,9 +84,14 @@ type PromptComponent = {
 };
 
 /** A ctx whose TUI prompt captures the component and feeds it the given key inputs. */
-function promptingCtx(project: string, keys: string[]): unknown {
+function promptingCtx(
+  project: string,
+  keys: string[],
+  signal?: AbortSignal,
+): unknown {
   return {
     cwd: project,
+    signal,
     hasUI: true,
     mode: "tui",
     sessionId: "edit-denial-test",
@@ -118,7 +129,7 @@ test("a denied edit without steering blocks with the canonical denial reason", a
     const input = { ...VALID_EDIT(), path: join(harness.project, "file.txt") };
     // Ctrl+D at the prompt: deny without steering text.
     const result = await harness.toolCall(
-      { toolName: "edit", input },
+      { toolName: "edit", toolCallId: "deny-edit", input },
       promptingCtx(harness.project, ["\x04"]),
     );
 
@@ -135,7 +146,7 @@ test("a denied edit with steering embeds the reason in the invocation-bound resu
     const input = { ...VALID_EDIT(), path: join(harness.project, "file.txt") };
     // Tab enters steering mode, type the reason, Ctrl+D denies with steering.
     const result = await harness.toolCall(
-      { toolName: "edit", input },
+      { toolName: "edit", toolCallId: "deny-edit-with-steering", input },
       promptingCtx(harness.project, [
         "\t",
         ...typeText("do not touch this file"),
@@ -157,11 +168,37 @@ test("a denied edit with steering embeds the reason in the invocation-bound resu
   }
 });
 
+test("an aborted Bash policy check blocks without attributing a denial to the user", async () => {
+  const harness = await denialHarness();
+  try {
+    const result = await harness.toolCall(
+      {
+        toolName: "bash",
+        toolCallId: "cancelled-bash-policy",
+        input: { command: "printf fixture" },
+      },
+      promptingCtx(harness.project, [], AbortSignal.abort()),
+    );
+
+    assert.deepEqual(result, {
+      block: true,
+      reason: "Permission policy evaluation was cancelled.",
+    });
+    assert.deepEqual(harness.steerMessages, []);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("a denied bash command with steering embeds the reason in the result", async () => {
   const harness = await denialHarness();
   try {
     const result = await harness.toolCall(
-      { toolName: "bash", input: { command: "rm -rf build" } },
+      {
+        toolName: "bash",
+        toolCallId: "deny-bash-with-steering",
+        input: { command: "rm -rf build" },
+      },
       promptingCtx(harness.project, [
         "\t",
         ...typeText("never delete the build dir"),

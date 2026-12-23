@@ -82,6 +82,7 @@ import {
   type NativeReviewIntent,
 } from "./native-registration-loader.ts";
 import { fatalNativeEngineUnavailable } from "./native-load-fatal.ts";
+import { evaluatePolicyBatch } from "./permission-match-worker.ts";
 import type {
   PermissionDecision,
   ToolPermissionBoundary,
@@ -338,11 +339,18 @@ function reasonPrefix(input: unknown): string {
     : "";
 }
 
-/** Blocked result for a user denial; steering text is embedded so the reason stays bound to the exact invocation's result. */
-function deniedResult(
+/** Preserve explicit denial steering on the exact invocation, but do not attribute cancellation to the user. */
+function blockedReviewResult(
+  tool: string,
   base: string,
   result: PermissionResult,
 ): ToolCallEventResult {
+  if (result.decision === "cancel") {
+    return {
+      block: true,
+      reason: `Permission review for ${tool} was cancelled.`,
+    };
+  }
   return {
     block: true,
     reason: result.steering ? `${base} (reason: ${result.steering})` : base,
@@ -1577,11 +1585,13 @@ async function handleConfigurationDiagnostic(
     });
     return "allow_once";
   }
-  const blocked =
-    "Tool call blocked because the permission policy could not be read.";
+  const cancelled = warning.decision === "cancel";
+  const blocked = cancelled
+    ? "Permission policy warning was cancelled. The policy could not be read."
+    : "Tool call blocked because the permission policy could not be read.";
   audit({
     tool: "permissions",
-    decision: "deny_policy_error",
+    decision: cancelled ? "cancel" : "deny_policy_error",
     cwd: ctx.cwd,
     path: result.path,
     reason: blocked,
@@ -1930,7 +1940,8 @@ async function handleNativePathDiagnostic(
     path: absolutePath,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
+  if (!result.allowed)
+    return blockedReviewResult(toolName, `User denied ${toolName}.`, result);
   return "allow";
 }
 
@@ -2052,7 +2063,11 @@ async function handlePathPermission(
     ...permissionResultAudit(result),
   });
   if (!result.allowed)
-    return deniedResult(`User denied external ${toolName} path.`, result);
+    return blockedReviewResult(
+      toolName,
+      `User denied external ${toolName} path.`,
+      result,
+    );
 }
 
 async function handleReadPermission(
@@ -2165,7 +2180,8 @@ async function handleSubagentResultExportPermission(
     path: absolutePath,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult("User denied write.", result);
+  if (!result.allowed)
+    return blockedReviewResult("write", "User denied write.", result);
 }
 
 async function handleFileEditPermission(
@@ -2291,7 +2307,8 @@ async function handleFileEditPermission(
     path: absolutePath,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
+  if (!result.allowed)
+    return blockedReviewResult(toolName, `User denied ${toolName}.`, result);
 }
 
 async function handleBashPermission(
@@ -2385,7 +2402,8 @@ async function handleBashPermission(
     command,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult("User denied bash command.", result);
+  if (!result.allowed)
+    return blockedReviewResult("bash", "User denied bash command.", result);
 }
 
 async function handleSubagentPermission(
@@ -2477,7 +2495,11 @@ async function handleSubagentPermission(
     ...permissionResultAudit(result),
   });
   if (!result.allowed)
-    return deniedResult("User denied subagent delegation.", result);
+    return blockedReviewResult(
+      "subagent delegation",
+      "User denied subagent delegation.",
+      result,
+    );
 }
 
 function customRuleDraft(input: unknown): PermissionRule | undefined {
@@ -2559,7 +2581,8 @@ async function handleUnknownToolPermission(
     cwd: ctx.cwd,
     ...permissionResultAudit(result),
   });
-  if (!result.allowed) return deniedResult(`User denied ${toolName}.`, result);
+  if (!result.allowed)
+    return blockedReviewResult(toolName, `User denied ${toolName}.`, result);
 }
 
 type RegistrationSteering = {
@@ -2671,142 +2694,24 @@ function presentRegisteredPermissionReview(
   pi: ExtensionAPI,
   request: NativePermissionReview,
   context: PermissionContext,
-  steering: RegistrationSteering,
-  activation?: NativeReviewActivation,
-): Promise<NativeReviewIntent | PermissionResult> {
-  if (activation) {
-    const { review } = request;
-    const toolCallId =
-      request.kind === "policy_warning" && !request.review.toolName
-        ? undefined
-        : review.toolCallId;
-    return presentScrollablePermission(
-      pi,
-      context,
-      review.title,
-      review.body,
-      undefined,
-      request.kind === "destination" ? request.review.stickyHeader : undefined,
-      activation.signal,
-      toolCallId,
-      request.kind === "bash"
-        ? request.review.command
-        : request.kind === "destination"
-          ? request.review.previewText
-          : undefined,
-      activation,
-    ).then(({ decision, steering }) => ({ decision, steering }));
-  }
-  const ctx: PermissionContext = {
-    ...context,
-    cwd: request.review.cwd,
-    toolCallId: request.review.toolCallId,
-    // Rust binds approved steering after validating the rich review outcome.
-    recordNativeSteering: undefined,
-    discardNativeSteering: undefined,
-    trackNativePreview: steering.trackPermissionPreview,
-  };
-  const present = (
-    target: ScrollablePermissionRequest,
-    title: string,
-    body: string,
-    allowPattern?: AllowPatternOption,
-    stickyHeader?: string,
-    previewText?: string,
-  ) =>
-    askScrollablePermission(
-      pi,
-      ctx,
-      target,
-      title,
-      body,
-      allowPattern,
-      stickyHeader,
-      previewText,
-    );
-  if (request.kind === "policy_warning") {
-    const { review } = request;
-    return present(
-      {
-        actor: { kind: "main" },
-        toolName: review.toolName ?? "permissions",
-        input: { path: review.path, diagnostic: review.diagnostic },
-        cwd: review.cwd,
-        toolCallId: review.toolName ? review.toolCallId : undefined,
-      },
-      review.title,
-      review.body,
-    );
-  }
-  if (request.kind === "custom") {
-    const { review } = request;
-    return present(
-      {
-        actor: { kind: "main" },
-        toolName: review.customTool,
-        input:
-          review.inputJson === undefined
-            ? undefined
-            : JSON.parse(review.inputJson),
-        cwd: review.cwd,
-        toolCallId: review.toolCallId,
-      },
-      review.title,
-      review.body,
-      review.ruleDraft === undefined
-        ? undefined
-        : {
-            toolName: review.customTool,
-            suggestedRule: review.ruleDraft,
-            subject: "filter calls to this tool",
-            editOnly: true,
-          },
-    );
-  }
-  if (request.kind === "bash") {
-    const { review } = request;
-    return present(
-      {
-        actor: { kind: "main" },
-        toolName: "bash",
-        input: JSON.parse(review.inputJson),
-        cwd: review.cwd,
-        toolCallId: review.toolCallId,
-      },
-      review.title,
-      review.body,
-      {
-        toolName: "bash",
-        suggestedRule: { command: review.suggestedPattern },
-        subject: review.command,
-        subcommands: review.subcommands,
-      },
-      undefined,
-      review.command,
-    );
+  activation: NativeReviewActivation,
+): Promise<NativeReviewIntent> {
+  if (request.kind !== "activated" || !activation) {
+    throw new Error("Permission review activation is unavailable.");
   }
   const { review } = request;
-  const toolName = review.toolName ?? "write";
-  return present(
-    {
-      actor: { kind: "main" },
-      toolName,
-      input: review.inputJson
-        ? JSON.parse(review.inputJson)
-        : { path: review.path },
-      cwd: review.cwd,
-      toolCallId: review.toolCallId,
-    },
+  return presentScrollablePermission(
+    pi,
+    context,
     review.title,
     review.body,
-    {
-      toolName,
-      suggestedRule: { path: review.suggestedPattern },
-      subject: review.path,
-    },
+    undefined,
     review.stickyHeader,
+    activation.signal,
+    review.toolCallId,
     review.previewText,
-  );
+    activation,
+  ).then(({ decision, steering }) => ({ decision, steering }));
 }
 
 export default function toolPermissionPolicy(pi: ExtensionAPI) {
@@ -2846,6 +2751,12 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
       textRenderer: {
         renderText: (text, width) => new Text(text, 0, 0).render(width),
       },
+      evaluatePolicy: async ({ signal, ...request }) => ({
+        outcomes: await evaluatePolicyBatch(request, {
+          timeoutMs: 2_000,
+          signal,
+        }),
+      }),
       authorizeToolCall: (event, ctx) =>
         handleCompatibilityToolCall(
           event,
@@ -2856,13 +2767,7 @@ export default function toolPermissionPolicy(pi: ExtensionAPI) {
       authorizeSubagentCall: (event, ctx) =>
         handleDeferredSubagentCall(event, ctx, pi, steering),
       presentPermissionReview: (review, ctx, activation) =>
-        presentRegisteredPermissionReview(
-          pi,
-          review,
-          ctx,
-          steering,
-          activation,
-        ),
+        presentRegisteredPermissionReview(pi, review, ctx, activation),
     } satisfies NativeRegistrationBridge),
     registrationNodeHost,
   );

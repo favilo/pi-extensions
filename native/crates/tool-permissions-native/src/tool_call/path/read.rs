@@ -1,14 +1,18 @@
 //! Native authorization for registered read-family tools.
 
+mod worker;
+
+pub(crate) use worker::{ReadWorkerStart, WorkerRead};
+
 use super::{PathAudit, adopt_decision, normalized_arguments};
-use crate::contract::PermissionDecision;
+use crate::contract::{PathTrustResponse, PermissionDecision};
 use crate::path_trust::evaluate_in_session;
 use crate::policy::{ArgumentPolicy, decision_for_arguments};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::{
     ToolDecision,
     review::{DestinationReview, PolicyWarning, ReviewTool},
-    scope::{PolicyError, Scope, ScopedDecision},
+    scope::{PolicyDiagnostic, PolicyError, Scope, ScopedDecision},
 };
 use napi::bindgen_prelude::{JsObjectValue, Object};
 use napi::{Env, Result};
@@ -25,100 +29,198 @@ pub(crate) fn authorize(
     tui_available: bool,
     tool: ReviewTool,
 ) -> Result<ToolDecision> {
-    let tool_name = tool.name();
-    let mut input: Object = event.get_named_property("input")?;
-    let cwd: String = context.get_named_property("cwd")?;
-    let audit = PathAudit::new(env, node, tool, &cwd);
-    let requested = input
-        .get::<String>("path")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let fs = node.file_system();
-    let target = match evaluate_in_session(env, fs, project, tool_name, &cwd, &requested) {
-        Ok(target) => target,
-        Err(error) => {
-            let reason = format!("Blocked {tool_name}: {error}");
-            audit.record(None, "deny_path_resolution", Some(&reason));
-            return Ok(ToolDecision::Deny(reason.into()));
-        }
+    let input: Object = event.get_named_property("input")?;
+    let call = match ReadCall::prepare(env, node, project, &input, context, tool)? {
+        ReadStart::Ready(call) => call,
+        ReadStart::Denied(decision) => return Ok(decision),
     };
-    let Ok(Some((arguments, normalized))) = normalized_arguments(env, &input, &target.path) else {
+    let Ok(Some((arguments, normalized))) = normalized_arguments(env, &input, &call.target.path)
+    else {
         return Ok(ToolDecision::Delegate);
     };
     let policy = Scope {
         env: &env,
-        fs,
+        fs: node.file_system(),
         project,
     };
-    let headless = matches!(context.get::<bool>("hasUI"), Ok(Some(false)));
-    let configured = match policy.decide(&target.cwd, |source| {
+    let configured = match policy.decide(&call.target.cwd, |source| {
         decision_for_arguments(env, source, &normalized, &arguments, ArgumentPolicy::Read)
     }) {
-        Ok(configured) => configured,
-        Err(PolicyError::Diagnostic(diagnostic)) => {
-            let decision =
-                diagnostic.into_decision(env, node, event, context, cwd, tui_available)?;
-            return adopt_decision(&mut input, &target.path, decision);
-        }
+        Ok(configured) => Ok(configured),
+        Err(PolicyError::Diagnostic(diagnostic)) => Err(diagnostic),
         // Undecidable policy remains at the legacy boundary.
         Err(_) => return Ok(ToolDecision::Delegate),
     };
-    let (decision, reason) = if matches!(configured, ScopedDecision::Deny(_))
-        || (target.decision == PermissionDecision::Deny && !target.aiignore_match)
-    {
-        (
-            "deny_pattern",
-            format!("Blocked {tool_name}: arguments match a configured deny rule."),
-        )
-    } else if target.decision == PermissionDecision::Deny {
-        let ignore = fs.join(&env, target.cwd, ".aiignore")?;
-        (
-            "deny_aiignore",
-            aiignore_denial(tool_name, &requested, &ignore),
-        )
-    } else if let Some(diagnostic) = target.diagnostic {
-        if !headless {
-            let decision = PolicyWarning::for_path(cwd, target.path.clone(), diagnostic, tool)
-                .into_review(event, context, tui_available)?;
-            return adopt_decision(&mut input, &target.path, decision);
-        }
-        (
-            "deny_policy_error",
-            format!("Blocked {tool_name}: {diagnostic}"),
-        )
-    } else {
-        let Ok(source) = read_allow_source(&configured, node, env) else {
-            return Ok(ToolDecision::Delegate);
-        };
-        let implicit = source
-            .is_some()
-            .then_some(true)
-            .or_else(|| containment(env, fs, &target));
-        match implicit {
-            Some(true) => {
-                return allow_read(&audit, &mut input, &target.path, source);
+    call.settle(
+        ReadPresentation {
+            env,
+            node,
+            project,
+            event,
+            context,
+            tui_available,
+        },
+        input,
+        configured,
+    )
+}
+
+struct ReadCall {
+    cwd: String,
+    requested: String,
+    target: PathTrustResponse,
+    tool: ReviewTool,
+}
+
+enum ReadStart {
+    Ready(ReadCall),
+    Denied(ToolDecision),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReadPresentation<'a, 'js> {
+    pub(crate) env: Env,
+    pub(crate) node: &'a NodeHost,
+    pub(crate) project: &'a ProjectConfig,
+    pub(crate) event: &'a Object<'js>,
+    pub(crate) context: &'a Object<'js>,
+    pub(crate) tui_available: bool,
+}
+
+impl ReadCall {
+    fn prepare(
+        env: Env,
+        node: &NodeHost,
+        project: &ProjectConfig,
+        input: &Object,
+        context: &Object,
+        tool: ReviewTool,
+    ) -> Result<ReadStart> {
+        let cwd: String = context.get_named_property("cwd")?;
+        let requested = input
+            .get::<String>("path")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let target = match evaluate_in_session(
+            env,
+            node.file_system(),
+            project,
+            tool.name(),
+            &cwd,
+            &requested,
+        ) {
+            Ok(target) => target,
+            Err(error) => {
+                let reason = format!("Blocked {}: {error}", tool.name());
+                PathAudit::new(env, node, tool, &cwd).record(
+                    None,
+                    "deny_path_resolution",
+                    Some(&reason),
+                );
+                return Ok(ReadStart::Denied(ToolDecision::Deny(reason.into())));
             }
-            None => return Ok(ToolDecision::Delegate),
-            Some(false) => {}
-        }
-        if !headless {
-            let Some(review) =
-                external_review(event, context, &cwd, &target, &policy, &normalized, tool)?
-            else {
+        };
+        Ok(ReadStart::Ready(Self {
+            cwd,
+            requested,
+            target,
+            tool,
+        }))
+    }
+
+    fn settle(
+        self,
+        presentation: ReadPresentation<'_, '_>,
+        mut input: Object,
+        configured: std::result::Result<ScopedDecision, PolicyDiagnostic>,
+    ) -> Result<ToolDecision> {
+        let ReadPresentation {
+            env,
+            node,
+            project,
+            event,
+            context,
+            tui_available,
+        } = presentation;
+        let Self {
+            cwd,
+            requested,
+            target,
+            tool,
+        } = self;
+        let tool_name = tool.name();
+        let fs = node.file_system();
+        let audit = PathAudit::new(env, node, tool, &cwd);
+        let headless = context.get::<bool>("hasUI")? == Some(false);
+        let configured = match configured {
+            Ok(configured) => configured,
+            Err(diagnostic) => {
+                let decision =
+                    diagnostic.into_decision(env, node, event, context, cwd, tui_available)?;
+                return adopt_decision(&mut input, &target.path, decision);
+            }
+        };
+        let (decision, reason) = if matches!(configured, ScopedDecision::Deny(_))
+            || (target.decision == PermissionDecision::Deny && !target.aiignore_match)
+        {
+            (
+                "deny_pattern",
+                format!("Blocked {tool_name}: arguments match a configured deny rule."),
+            )
+        } else if target.decision == PermissionDecision::Deny {
+            let ignore = fs.join(&env, target.cwd, ".aiignore")?;
+            (
+                "deny_aiignore",
+                aiignore_denial(tool_name, &requested, &ignore),
+            )
+        } else if let Some(diagnostic) = target.diagnostic {
+            if !headless {
+                let decision = PolicyWarning::for_path(cwd, target.path.clone(), diagnostic, tool)
+                    .into_review(event, context, tui_available)?;
+                return adopt_decision(&mut input, &target.path, decision);
+            }
+            (
+                "deny_policy_error",
+                format!("Blocked {tool_name}: {diagnostic}"),
+            )
+        } else {
+            let Ok(source) = read_allow_source(&configured, node, env) else {
                 return Ok(ToolDecision::Delegate);
             };
-            let decision = review.into_review(context, tui_available)?;
-            return adopt_decision(&mut input, &target.path, decision);
-        }
-        (
-            "deny_no_ui",
-            format!("Blocked {tool_name}: {EXTERNAL_DENIAL}"),
-        )
-    };
-    input.set_named_property("path", &target.path)?;
-    audit.record(Some(&target.path), decision, Some(&reason));
-    Ok(ToolDecision::Deny(reason.into()))
+            let implicit = source
+                .is_some()
+                .then_some(true)
+                .or_else(|| containment(env, fs, &target));
+            match implicit {
+                Some(true) => {
+                    return allow_read(&audit, &mut input, &target.path, source);
+                }
+                None => return Ok(ToolDecision::Delegate),
+                Some(false) => {}
+            }
+            if !headless {
+                let policy = Scope {
+                    env: &env,
+                    fs,
+                    project,
+                };
+                let Some(review) = external_review(event, context, &cwd, &target, &policy, tool)?
+                else {
+                    return Ok(ToolDecision::Delegate);
+                };
+                let decision = review.into_review(context, tui_available)?;
+                return adopt_decision(&mut input, &target.path, decision);
+            }
+            (
+                "deny_no_ui",
+                format!("Blocked {tool_name}: {EXTERNAL_DENIAL}"),
+            )
+        };
+        input.set_named_property("path", &target.path)?;
+        audit.record(Some(&target.path), decision, Some(&reason));
+        Ok(ToolDecision::Deny(reason.into()))
+    }
 }
 
 fn read_allow_source(
@@ -140,14 +242,13 @@ fn external_review(
     cwd: &str,
     target: &crate::contract::PathTrustResponse,
     policy: &Scope,
-    input: &serde_json::Value,
     tool: ReviewTool,
 ) -> Result<Option<DestinationReview>> {
     if context.get::<bool>("hasUI")? != Some(true) {
         return Ok(None);
     }
     let user_policy = policy.user_policy_path()?;
-    DestinationReview::prepare_read(event, cwd, target, &user_policy, input, tool)
+    DestinationReview::prepare_read(event, cwd, target, &user_policy, tool)
 }
 
 fn containment(

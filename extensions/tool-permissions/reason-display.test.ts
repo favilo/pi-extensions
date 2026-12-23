@@ -1,4 +1,5 @@
 import "../test-support/forbid-fetch.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,11 @@ import test from "node:test";
 import { stringify as stringifyToml } from "smol-toml";
 
 type ToolCallHandler = (
-  event: { toolName: string; input: Record<string, unknown> },
+  event: {
+    toolName: string;
+    toolCallId?: string;
+    input: Record<string, unknown>;
+  },
   ctx: unknown,
 ) => Promise<unknown>;
 
@@ -19,6 +24,7 @@ type Harness = {
 };
 
 async function reasonHarness(): Promise<Harness> {
+  initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-reason-agent-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -83,6 +89,7 @@ test("an edit request with a reason shows it in the permission prompt", async ()
     await harness.toolCall(
       {
         toolName: "edit",
+        toolCallId: "edit-with-reason",
         input: {
           path: join(harness.project, "file.txt"),
           edits: [{ oldText: "beta", newText: "BETA" }],
@@ -105,6 +112,7 @@ test("a bash request with a reason shows it in the permission prompt", async () 
     await harness.toolCall(
       {
         toolName: "bash",
+        toolCallId: "bash-with-reason",
         input: { command: "npm test", reason: "verify the refactor is green" },
       },
       confirmingCtx(harness.project, harness.prompts),
@@ -123,6 +131,7 @@ test("a request without a reason renders no reason line", async () => {
     await harness.toolCall(
       {
         toolName: "edit",
+        toolCallId: "edit-without-reason",
         input: {
           path: join(harness.project, "file.txt"),
           edits: [{ oldText: "beta", newText: "BETA" }],

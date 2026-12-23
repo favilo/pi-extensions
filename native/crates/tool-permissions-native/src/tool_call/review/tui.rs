@@ -1,12 +1,14 @@
 //! Adapts Rust-owned reviews to the shared Pi TUI presenter during migration.
 
 use super::{
-    BashReview, CustomReview, DestinationReview, PolicyWarning, ReviewTool, ReviewedTarget,
-    ToolCallId, WarningOutcome,
+    BashReview, CustomReview, DestinationReview, MISSING_REVIEW_SESSION, PolicyWarning, ReviewTool,
+    ReviewedTarget, ToolCallId, WarningOutcome,
 };
 use crate::contract::{PromptQueueDecision, PromptQueueResolution};
 use crate::interactive::preview::{PreviewCleanup, SessionPreviews, bind_placement};
-use crate::prompt::{PromptInteraction, QueuedPrompt, RegisteredRule};
+use crate::prompt::{
+    CancellationCause, PromptInteraction, QueuedPrompt, RegisteredRule, RuleWorker,
+};
 use crate::rule_save::destination::PolicyScope;
 use crate::tool_call::ResultState;
 use napi::bindgen_prelude::{
@@ -24,55 +26,26 @@ use std::{rc::Rc, sync::Arc};
     object_from_js = false
 )]
 pub enum ReviewRequest {
-    Destination { review: DestinationReview },
-    PolicyWarning { review: PolicyWarningReview },
-    Bash { review: BashReview },
-    Custom { review: CustomReview },
-}
-impl ReviewRequest {
-    fn interaction(&self) -> PromptInteraction {
-        let (cwd, rule) = match self {
-            Self::Destination { review } => (
-                &review.cwd,
-                RegisteredRule::Path {
-                    tool: review.tool_name.unwrap_or(ReviewTool::Write).name(),
-                    pattern: review.suggested_pattern.clone(),
-                    subject: review.path.clone(),
-                },
-            ),
-            Self::Bash { review } => (
-                &review.cwd,
-                RegisteredRule::Bash {
-                    pattern: review.suggested_pattern.clone(),
-                    subcommands: review.subcommands.clone(),
-                    subject: review.command.clone(),
-                },
-            ),
-            Self::Custom { review } => (
-                &review.cwd,
-                review
-                    .rule_draft
-                    .as_ref()
-                    .map_or(RegisteredRule::Disabled, |draft| {
-                        RegisteredRule::CustomEditOnly {
-                            tool: review.custom_tool.clone(),
-                            draft: draft.clone(),
-                        }
-                    }),
-            ),
-            Self::PolicyWarning { review } => (&review.cwd, RegisteredRule::Disabled),
-        };
-        PromptInteraction::for_review(cwd.clone(), rule)
-    }
+    Activated { review: ActivatedReview },
 }
 
-type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>, Option<Object<'static>>)>;
+#[napi(object)]
+pub struct ActivatedReview {
+    pub tool_call_id: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub sticky_header: Option<String>,
+    pub preview_text: Option<String>,
+}
+
+type ReviewArguments = FnArgs<(ReviewRequest, Unknown<'static>, Object<'static>)>;
 type ReviewPromise = PromiseRaw<'static, TuiOutcome>;
 
 pub(crate) struct TuiPresenter {
     present_review: FunctionRef<ReviewArguments, ReviewPromise>,
     result_state: Arc<Mutex<ResultState>>,
     previews: Option<SessionPreviews>,
+    rule_worker: Option<RuleWorker>,
 }
 
 pub(crate) enum TuiReview {
@@ -93,18 +66,42 @@ enum ReviewTarget {
     Policy(PolicyWarning),
 }
 
-#[napi(object)]
-pub(crate) struct PolicyWarningReview {
-    pub tool_call_id: String,
-    pub cwd: String,
-    pub path: String,
-    pub title: String,
-    pub body: String,
-    pub diagnostic: String,
-    pub tool_name: Option<String>,
-}
-
 impl TuiReview {
+    fn interaction(&self) -> PromptInteraction {
+        let (cwd, rule) = match self {
+            Self::Destination(review) => (
+                &review.cwd,
+                RegisteredRule::Path {
+                    tool: review.tool_name.unwrap_or(ReviewTool::Write).name(),
+                    pattern: review.suggested_pattern.clone(),
+                    subject: review.path.clone(),
+                },
+            ),
+            Self::Bash(review) => (
+                &review.cwd,
+                RegisteredRule::Bash {
+                    pattern: review.suggested_pattern.clone(),
+                    subcommands: review.subcommands.clone(),
+                    subject: review.command.clone(),
+                },
+            ),
+            Self::Custom(review) => (
+                &review.cwd,
+                review
+                    .rule_draft
+                    .as_ref()
+                    .map_or(RegisteredRule::Disabled, |draft| {
+                        RegisteredRule::CustomEditOnly {
+                            tool: review.custom_tool.clone(),
+                            draft: draft.clone(),
+                        }
+                    }),
+            ),
+            Self::Policy { warning, .. } => (&warning.cwd, RegisteredRule::Disabled),
+        };
+        PromptInteraction::for_review(cwd.clone(), rule)
+    }
+
     fn tool_call_id(&self) -> Option<ToolCallId> {
         match self {
             Self::Destination(review) => ToolCallId::parse(&review.tool_call_id).ok(),
@@ -114,51 +111,64 @@ impl TuiReview {
         }
     }
 
-    fn into_request(self) -> (ReviewRequest, ReviewTarget) {
-        match self {
-            Self::Destination(review) => {
-                let target = ReviewTarget::Tool {
-                    cwd: review.cwd.clone(),
+    fn into_request(self, reference: Option<ToolCallId>) -> (ReviewRequest, ReviewTarget) {
+        let (title, body, sticky_header, preview_text, target) = match self {
+            Self::Destination(review) => (
+                review.title,
+                review.body,
+                review.sticky_header,
+                review.preview_text,
+                ReviewTarget::Tool {
+                    cwd: review.cwd,
                     subject: ReviewedTarget::Path {
-                        path: review.path.clone(),
+                        path: review.path,
                         tool: review.tool_name.unwrap_or(ReviewTool::Write),
                     },
-                };
-                (ReviewRequest::Destination { review }, target)
-            }
-            Self::Bash(review) => {
-                let target = ReviewTarget::Tool {
-                    cwd: review.cwd.clone(),
-                    subject: ReviewedTarget::Command(review.command.clone()),
-                };
-                (ReviewRequest::Bash { review }, target)
-            }
-            Self::Custom(review) => {
-                let target = ReviewTarget::Tool {
-                    cwd: review.cwd.clone(),
+                },
+            ),
+            Self::Bash(review) => (
+                review.title,
+                review.body,
+                None,
+                Some(review.command.clone()),
+                ReviewTarget::Tool {
+                    cwd: review.cwd,
+                    subject: ReviewedTarget::Command(review.command),
+                },
+            ),
+            Self::Custom(review) => (
+                review.title,
+                review.body,
+                None,
+                None,
+                ReviewTarget::Tool {
+                    cwd: review.cwd,
                     subject: ReviewedTarget::Custom {
-                        name: review.custom_tool.clone(),
+                        name: review.custom_tool,
                         allow_rule_save: review.rule_draft.is_some(),
                     },
-                };
-                (ReviewRequest::Custom { review }, target)
-            }
-            Self::Policy { id, warning } => {
-                let review = PolicyWarningReview {
-                    tool_call_id: id.into_string(),
-                    cwd: warning.cwd.clone(),
-                    path: warning.path.clone(),
-                    title: warning.title().to_owned(),
-                    body: warning.body(),
-                    diagnostic: warning.diagnostic.clone(),
-                    tool_name: warning.tool_name().map(str::to_owned),
-                };
-                (
-                    ReviewRequest::PolicyWarning { review },
-                    ReviewTarget::Policy(warning),
-                )
-            }
-        }
+                },
+            ),
+            Self::Policy { warning, .. } => (
+                warning.title().to_owned(),
+                warning.body(),
+                None,
+                None,
+                ReviewTarget::Policy(warning),
+            ),
+        };
+        (
+            ReviewRequest::Activated {
+                review: ActivatedReview {
+                    tool_call_id: reference.map(ToolCallId::into_string),
+                    title,
+                    body,
+                    sticky_header,
+                    preview_text,
+                },
+            },
+            target,
+        )
     }
 }
 
@@ -177,6 +187,7 @@ impl TuiPresenter {
             present_review: present.bind(source)?.create_ref()?,
             result_state,
             previews,
+            rule_worker: RuleWorker::from_bridge(&source)?,
         }))
     }
 
@@ -190,6 +201,10 @@ impl TuiPresenter {
         cleanup: PreviewCleanup,
     ) -> Result<Object<'env>> {
         let mut activated = Object::new(env)?;
+        let interaction = match &self.rule_worker {
+            Some(worker) => interaction.with_rule_worker(worker.bind(*env, signal)?),
+            None => interaction,
+        };
         activated.set_named_property("signal", signal)?;
         activated.set_named_property("interaction", interaction.clone().into_instance(env)?)?;
         activated.set_named_property(
@@ -214,58 +229,55 @@ impl TuiPresenter {
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<PromiseRaw<'static, Option<String>>> {
         let tool_call_id = review.tool_call_id();
-        let queue = tool_call_id
-            .clone()
-            .zip(ScopedPi::session_id(&context).ok())
-            .map(|(tool_call_id, session_id)| QueuedPrompt {
-                session_id,
-                tool_call_id,
-            });
+        let (Some(queue_id), Ok(session_id)) =
+            (tool_call_id.clone(), ScopedPi::session_id(&context))
+        else {
+            return Err(napi::Error::from_reason(MISSING_REVIEW_SESSION));
+        };
+        let queue = QueuedPrompt {
+            session_id,
+            tool_call_id: queue_id,
+        };
         let steering_target = match &review {
             TuiReview::Policy { warning, .. } if warning.tool_name().is_none() => None,
             _ => tool_call_id,
         };
-        let (review, target) = review.into_request();
+        let interaction = review.interaction();
+        let prefer_pinned = matches!(review, TuiReview::Bash(_));
+        let (review, target) = review.into_request(steering_target.clone());
         let result_state = Arc::clone(&self.result_state);
         let present = self.present_review.borrow_back(&env)?;
-        let interaction = queue.as_ref().map(|_| review.interaction());
-        let pending = if let (Some(queue), Some(interaction)) = (queue, interaction.as_ref()) {
-            let resolving = interaction.clone();
-            let closing = interaction.clone();
-            let cleanup = PreviewCleanup::default();
-            queue
-                .present(
+        let resolving = interaction.clone();
+        let closing = interaction.clone();
+        let cleanup = PreviewCleanup::default();
+        let mut queued = queue.present(
+            &env,
+            context.get("signal")?,
+            active.clone(),
+            |signal| {
+                let activation = self.activation(
                     &env,
-                    context.get("signal")?,
-                    active.clone(),
-                    |signal| {
-                        let activation = self.activation(
-                            &env,
-                            signal,
-                            interaction.clone(),
-                            steering_target.clone(),
-                            matches!(&review, ReviewRequest::Bash { .. }),
-                            cleanup.clone(),
-                        )?;
-                        bind_arguments(
-                            &present,
-                            FnArgs::from(((), review, context.to_unknown(), activation)),
-                        )?
-                        .create_ref()
-                    },
-                    move |outcome| outcome.queue_resolution(resolving.has_saved_approval()),
+                    signal,
+                    interaction.clone(),
+                    steering_target.clone(),
+                    prefer_pinned,
+                    cleanup.clone(),
+                )?;
+                bind_arguments(
+                    &present,
+                    FnArgs::from(((), review, context.to_unknown(), activation)),
                 )?
-                .finally(move |env| {
-                    closing.take_settlement();
-                    // A Pi rendering error must not change the permission outcome.
-                    let _ = cleanup.restore(env);
-                    Ok(())
-                })?
-        } else {
-            present
-                .call(FnArgs::from((review, context.to_unknown(), None)))?
-                .then(|reply| Ok(Some(reply.value)))?
-        };
+                .create_ref()
+            },
+            move |outcome| outcome.queue_resolution(resolving.has_saved_approval()),
+        )?;
+        let cancellation = queued.cancellation;
+        let pending = queued.result.finally(move |env| {
+            closing.take_settlement();
+            // A Pi rendering error must not change the permission outcome.
+            let _ = cleanup.restore(env);
+            Ok(())
+        })?;
         pending.then(move |reply| {
             let mut outcome = reply.value.unwrap_or(TuiOutcome {
                 allowed: Some(false),
@@ -274,28 +286,29 @@ impl TuiPresenter {
                 pattern: None,
                 scope: None,
             });
-            if let Some(interaction) = interaction {
-                outcome.allowed = Some(outcome.requested_allow());
-                let saved = interaction.take_saved_approval();
-                if matches!(outcome.decision, ReviewDecision::AllowPattern) {
-                    // The registered presenter reports intent, not what was saved.
-                    (outcome.pattern, outcome.scope) = match saved {
-                        Some(saved) => (Some(saved.pattern), Some(saved.scope)),
-                        None => (None, None),
-                    };
-                }
+            outcome.allowed = Some(outcome.requested_allow());
+            let saved = interaction.take_saved_approval();
+            if matches!(outcome.decision, ReviewDecision::AllowPattern) {
+                // The registered presenter reports intent, not what was saved.
+                (outcome.pattern, outcome.scope) = match saved {
+                    Some(saved) => (Some(saved.pattern), Some(saved.scope)),
+                    None => (None, None),
+                };
             }
             if !active() {
                 return Ok(Some("Permission session is closed.".to_owned()));
             }
+            let cause = cancellation
+                .get()
+                .unwrap_or(CancellationCause::PresenterCancelled);
             let denial = match target {
                 ReviewTarget::Tool { cwd, subject } => {
-                    outcome.settle(reply.env, &node, &cwd, &subject)
+                    outcome.settle(reply.env, &node, &cwd, &subject, cause)
                 }
                 ReviewTarget::Policy(warning) => warning.settle(
                     reply.env,
                     &node,
-                    outcome.warning_outcome(),
+                    outcome.warning_outcome(cause),
                     outcome.steering.as_deref(),
                 ),
             };
@@ -312,7 +325,7 @@ impl TuiPresenter {
 
 #[napi(object)]
 pub(crate) struct TuiOutcome {
-    // Only the compatibility route requires the legacy flag.
+    // The production presenter sends only intent; Rust sets this on settlement.
     pub allowed: Option<bool>,
     pub decision: ReviewDecision,
     pub steering: Option<String>,
@@ -354,10 +367,10 @@ impl TuiOutcome {
         PromptQueueResolution { decision, steering }
     }
 
-    fn warning_outcome(&self) -> WarningOutcome {
+    fn warning_outcome(&self, cause: CancellationCause) -> WarningOutcome {
         match (self.allowed, &self.decision, &self.pattern, self.scope) {
             (Some(true), ReviewDecision::AllowOnce, None, None) => WarningOutcome::AllowOnce,
-            (Some(false), ReviewDecision::Cancel, None, None) => WarningOutcome::Cancel,
+            (Some(false), ReviewDecision::Cancel, None, None) => WarningOutcome::Cancel(cause),
             _ => WarningOutcome::Deny,
         }
     }
@@ -368,6 +381,7 @@ impl TuiOutcome {
         node: &NodeHost,
         cwd: &str,
         subject: &ReviewedTarget,
+        cause: CancellationCause,
     ) -> Option<String> {
         let (allowed, label) = match (
             self.allowed,
@@ -395,11 +409,15 @@ impl TuiOutcome {
             line["pattern"] = pattern.into();
             line["scope"] = scope.as_str().into();
         }
-        if let Some(steering) = &self.steering {
+        if matches!(self.decision, ReviewDecision::Cancel) {
+            line["reason"] = cause.audit_reason().into();
+        } else if let Some(steering) = &self.steering {
             line["steering"] = steering.as_str().into();
         }
         crate::audit::storage::append_permission_record(env, node, line);
-        if allowed {
+        if matches!(self.decision, ReviewDecision::Cancel) {
+            Some(subject.cancellation())
+        } else if allowed {
             None
         } else {
             Some(

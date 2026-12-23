@@ -31,7 +31,7 @@ impl QueuedConfirmation {
         ui: Object,
         parent: Option<Object>,
         is_active: impl Fn() -> bool + 'static,
-    ) -> Result<PromiseRaw<'static, Option<PromptQueueDecision>>> {
+    ) -> Result<PendingPrompt<bool>> {
         let call_id = self.tool_call_id.clone().into_string();
         let body = format!(
             "Tool call: {}\n\n{}",
@@ -48,9 +48,35 @@ impl QueuedConfirmation {
             is_active,
             |signal| Ui::prepare_confirmation(ui, self.title, body, options(&env, signal)?),
             |allow| resolution(*allow),
-        )?
-        .then(|reply| Ok(reply.value.map(|allow| resolution(allow).decision)))
+        )
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CancellationCause {
+    ParentSignalAborted,
+    InvalidParentSignal,
+    UnverifiedSettlement,
+    PresenterCancelled,
+    SessionClosed,
+}
+
+impl CancellationCause {
+    pub(crate) fn audit_reason(self) -> &'static str {
+        match self {
+            Self::ParentSignalAborted => "parent_signal_aborted",
+            Self::InvalidParentSignal => "invalid_parent_signal",
+            Self::UnverifiedSettlement => "unverified_settlement",
+            Self::PresenterCancelled => "presenter_cancelled",
+            Self::SessionClosed => "session_closed",
+        }
+    }
+}
+
+pub(crate) struct PendingPrompt<T: FromNapiValue + 'static> {
+    pub(crate) result: PromiseRaw<'static, Option<T>>,
+    // Keep the classified cause on the Rust side of the JS promise boundary.
+    pub(crate) cancellation: Rc<Cell<Option<CancellationCause>>>,
 }
 
 pub(crate) struct QueuedPrompt {
@@ -66,17 +92,21 @@ impl QueuedPrompt {
         is_active: impl Fn() -> bool + 'static,
         prepare: impl FnOnce(Object<'env>) -> Result<FunctionRef<(), PromiseRaw<'static, T>>>,
         resolution_for: impl Fn(&T) -> PromptQueueResolution + 'static,
-    ) -> Result<PromiseRaw<'static, Option<T>>> {
+    ) -> Result<PendingPrompt<T>> {
+        let cancellation = Rc::new(Cell::new(None));
         if parent.as_ref().map(aborted).transpose()?.unwrap_or(false) {
-            return PromiseRaw::resolve(env, None);
+            cancellation.set(Some(CancellationCause::ParentSignalAborted));
+            return Ok(PendingPrompt {
+                result: PromiseRaw::resolve(env, None)?,
+                cancellation,
+            });
         }
         let dialog = Controller::new(env)?;
         let listener = parent.map(|_| Controller::new(env)).transpose()?;
         let render = prepare(dialog.signal)?;
         let call_id = self.tool_call_id.into_string();
         let expected = call_id.clone();
-        let cancelled = Rc::new(Cell::new(false));
-        let skip = Rc::clone(&cancelled);
+        let skip = Rc::clone(&cancellation);
         let outcome = Rc::new(RefCell::new(None));
         let presented = Rc::clone(&outcome);
         let resolution_for = Rc::new(resolution_for);
@@ -84,7 +114,7 @@ impl QueuedPrompt {
         let present: Function<String, PromiseRaw<PromptQueueResolution>> = env
             .create_function_from_closure("presentQueuedPermission", move |ctx| {
                 let id: String = ctx.get(0)?;
-                if !is_active() || skip.get() || id != expected {
+                if !is_active() || skip.get().is_some() || id != expected {
                     return PromiseRaw::resolve(ctx.env, resolution(false));
                 }
                 let presented = Rc::clone(&presented);
@@ -112,40 +142,46 @@ impl QueuedPrompt {
             &present,
         )?;
         if let (Some(parent), Some(listener)) = (parent, &listener) {
-            let attach = attach_abort(
+            bind_parent_abort(
                 *env,
                 parent,
                 listener.signal,
                 handle,
-                Rc::clone(&cancelled),
-                Rc::clone(&dialog.abort),
-            );
-            if !matches!(attach, Ok(())) || !matches!(aborted(&parent), Ok(false)) {
-                cancelled.set(true);
-                let _ = dialog
-                    .abort
-                    .borrow_back(env)
-                    .and_then(|abort| abort.call(()));
-                handle.cancel(*env)?;
-            }
+                &cancellation,
+                &dialog.abort,
+            )?;
         }
         value.set_named_property("queued", queued)?;
         let queued: PromiseRaw<PromptQueueResponse> = value.get_named_property("queued")?;
         let stop_listening = listener.map(|controller| controller.abort);
         let abort = dialog.abort;
-        queued.then(move |reply| {
+        let settled = Rc::clone(&cancellation);
+        let result = queued.then(move |reply| {
             if let Some(stop) = stop_listening {
                 stop.borrow_back(&reply.env)?.call(())?;
             }
-            if cancelled.get() || !reply.value.ok || reply.value.tool_call_id != call_id {
+            if settled.get().is_some() || !reply.value.ok || reply.value.tool_call_id != call_id {
+                settled.set(Some(
+                    settled
+                        .get()
+                        .unwrap_or(CancellationCause::UnverifiedSettlement),
+                ));
                 abort.borrow_back(&reply.env)?.call(())?;
                 return Ok(None);
             }
-            Ok(outcome.take().filter(|outcome| {
+            let verified = outcome.take().filter(|outcome| {
                 let resolution = resolution_for(outcome);
                 reply.value.decision == resolution.decision
                     && reply.value.steering == resolution.steering
-            }))
+            });
+            if verified.is_none() {
+                settled.set(Some(CancellationCause::UnverifiedSettlement));
+            }
+            Ok(verified)
+        })?;
+        Ok(PendingPrompt {
+            result,
+            cancellation,
         })
     }
 }
@@ -181,24 +217,37 @@ fn aborted(signal: &Object) -> Result<bool> {
 type AddAbortListener<'env> =
     Function<'env, FnArgs<(&'static str, Function<'env, (), ()>, Object<'env>)>, ()>;
 
-fn attach_abort(
+fn bind_parent_abort(
     env: Env,
     parent: Object,
     listener_signal: Object,
     handle: PromptHandle,
-    cancelled: Rc<Cell<bool>>,
-    abort: Rc<FunctionRef<(), ()>>,
+    cancellation: &Rc<Cell<Option<CancellationCause>>>,
+    abort: &Rc<FunctionRef<(), ()>>,
 ) -> Result<()> {
-    let listener: Function<(), ()> =
-        env.create_function_from_closure("cancelPermissionConfirmation", move |ctx| {
-            cancelled.set(true);
-            let _ = abort.borrow_back(ctx.env).and_then(|abort| abort.call(()));
-            handle.cancel(*ctx.env)
-        })?;
-    let mut options = options(&env, listener_signal)?;
-    options.set_named_property("once", true)?;
-    let add: AddAbortListener<'_> = parent.get_named_property("addEventListener")?;
-    add.apply(parent, FnArgs::from(("abort", listener, options)))
+    let observed = Rc::clone(cancellation);
+    let dialog = Rc::clone(abort);
+    let attach = (|| {
+        let listener: Function<(), ()> =
+            env.create_function_from_closure("cancelPermissionConfirmation", move |ctx| {
+                observed.set(Some(CancellationCause::ParentSignalAborted));
+                let _ = dialog.borrow_back(ctx.env).and_then(|abort| abort.call(()));
+                handle.cancel(*ctx.env)
+            })?;
+        let mut options = options(&env, listener_signal)?;
+        options.set_named_property("once", true)?;
+        let add: AddAbortListener<'_> = parent.get_named_property("addEventListener")?;
+        add.apply(parent, FnArgs::from(("abort", listener, options)))
+    })();
+    // The signal can become aborted between the initial check and attachment.
+    let cause = match (attach, aborted(&parent)) {
+        (_, Ok(true)) => CancellationCause::ParentSignalAborted,
+        (Ok(()), Ok(false)) => return Ok(()),
+        _ => CancellationCause::InvalidParentSignal,
+    };
+    cancellation.set(Some(cancellation.get().unwrap_or(cause)));
+    let _ = abort.borrow_back(&env).and_then(|abort| abort.call(()));
+    handle.cancel(env)
 }
 
 fn resolution(allow: bool) -> PromptQueueResolution {

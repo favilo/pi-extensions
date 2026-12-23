@@ -7,6 +7,7 @@ use super::{
 use crate::audit::storage::append_permission_record;
 use crate::contract::PermissionDecision;
 use crate::policy::ScopedPolicyError;
+use crate::regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure};
 use crate::rule_save::destination::PolicyScope;
 use napi::{Env, bindgen_prelude::Object};
 use pi_api::{NodeFileSystem, NodeHost, ProjectConfig};
@@ -121,37 +122,139 @@ impl PolicyDiagnostic {
     }
 }
 
+pub(super) struct PolicySnapshot {
+    source: Option<String>,
+    diagnostic: PolicyDiagnostic,
+}
+
+impl PolicySnapshot {
+    pub(super) fn take_source(&mut self) -> PolicySource {
+        PolicySource {
+            source: self.source.take(),
+        }
+    }
+
+    pub(super) fn scope(&self) -> PolicyScope {
+        self.diagnostic.scope()
+    }
+
+    pub(super) fn into_diagnostic(self) -> PolicyDiagnostic {
+        self.diagnostic
+    }
+}
+
+pub(super) enum WorkerScopedDecision {
+    Decision(ScopedDecision),
+    Diagnostic(PolicyDiagnostic),
+}
+
+pub(super) fn worker_scope_decision(
+    snapshots: Vec<PolicySnapshot>,
+    outcome: &ScopedPolicyOutcome,
+) -> Result<WorkerScopedDecision, WorkerFailure> {
+    match outcome {
+        ScopedPolicyOutcome::Decision {
+            decision: PermissionDecision::Ask,
+            scope_index: None,
+        } => Ok(WorkerScopedDecision::Decision(ScopedDecision::Ask)),
+        ScopedPolicyOutcome::Decision {
+            decision: decision @ (PermissionDecision::Allow | PermissionDecision::Deny),
+            scope_index: Some(index),
+        } => {
+            let scope = snapshots
+                .get(*index as usize)
+                .ok_or(WorkerFailure::Unavailable)?
+                .scope();
+            Ok(WorkerScopedDecision::Decision(ScopedDecision::from_policy(
+                *decision, scope,
+            )))
+        }
+        ScopedPolicyOutcome::Diagnostic { index } => snapshots
+            .into_iter()
+            .nth(*index as usize)
+            .map(PolicySnapshot::into_diagnostic)
+            .map(WorkerScopedDecision::Diagnostic)
+            .ok_or(WorkerFailure::Unavailable),
+        ScopedPolicyOutcome::Decision { .. } => Err(WorkerFailure::Unavailable),
+    }
+}
+
 impl Scope<'_> {
     pub(super) fn decide(
         &self,
         cwd: &str,
         evaluate: impl Fn(&str) -> Result<PermissionDecision, ScopedPolicyError>,
     ) -> Result<ScopedDecision, PolicyError> {
-        if let Some(entry) = self
-            .project
-            .trust_entry(self.env, cwd)?
-            .filter(|entry| entry.decision)
-        {
-            let trusted = self.fs.realpath(self.env, &entry.path)?;
-            for directory in self.project_directories(cwd)? {
-                let config = self
-                    .fs
-                    .join(self.env, directory, self.project.config_dir_name())?;
-                let policy = self.fs.join(self.env, config, POLICY_FILE)?;
-                if !self.fs.exists(self.env, &policy)? {
-                    continue;
-                }
-                let policy = self.fs.realpath(self.env, &policy)?;
-                if self.is_inside(&policy, &trusted)? {
-                    let decision = self.read_policy(PolicyScope::Project, policy, &evaluate)?;
-                    if !matches!(decision, PermissionDecision::Ask) {
-                        return Ok(ScopedDecision::from_policy(decision, PolicyScope::Project));
-                    }
-                }
-            }
+        let project_decision =
+            self.visit_project_policies(cwd, |path| -> Result<_, PolicyError> {
+                let decision = self.read_policy(PolicyScope::Project, path, &evaluate)?;
+                Ok((decision != PermissionDecision::Ask).then_some(decision))
+            })?;
+        if let Some(decision) = project_decision {
+            return Ok(ScopedDecision::from_policy(decision, PolicyScope::Project));
         }
         self.read_policy(PolicyScope::User, self.user_policy_path()?, &evaluate)
             .map(|decision| ScopedDecision::from_policy(decision, PolicyScope::User))
+    }
+
+    pub(super) fn snapshots(&self, cwd: &str) -> napi::Result<Vec<PolicySnapshot>> {
+        let mut sources = Vec::new();
+        self.visit_project_policies(cwd, |path| -> napi::Result<Option<()>> {
+            sources.extend(self.snapshot(PolicyScope::Project, path));
+            Ok(None)
+        })?;
+        sources.extend(self.snapshot(PolicyScope::User, self.user_policy_path()?));
+        Ok(sources)
+    }
+
+    fn visit_project_policies<T, E: From<napi::Error>>(
+        &self,
+        cwd: &str,
+        mut visit: impl FnMut(String) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let Some(entry) = self
+            .project
+            .trust_entry(self.env, cwd)?
+            .filter(|entry| entry.decision)
+        else {
+            return Ok(None);
+        };
+        let trusted = self.fs.realpath(self.env, &entry.path)?;
+        for directory in self.project_directories(cwd)? {
+            let config = self
+                .fs
+                .join(self.env, directory, self.project.config_dir_name())?;
+            let policy = self.fs.join(self.env, config, POLICY_FILE)?;
+            if !self.fs.exists(self.env, &policy)? {
+                continue;
+            }
+            let policy = self.fs.realpath(self.env, &policy)?;
+            if self.is_inside(&policy, &trusted)?
+                && let Some(decision) = visit(policy)?
+            {
+                return Ok(Some(decision));
+            }
+        }
+        Ok(None)
+    }
+
+    fn snapshot(&self, scope: PolicyScope, path: String) -> Option<PolicySnapshot> {
+        let (source, cause) = match self.fs.read_file_if_exists(self.env, &path, "utf8") {
+            Ok(Some(source)) => (
+                Some(source),
+                PolicyDiagnosticCause::InvalidPolicy("Invalid permission policy".into()),
+            ),
+            Ok(None) => return None,
+            Err(error) => (None, PolicyDiagnosticCause::Read(error)),
+        };
+        Some(PolicySnapshot {
+            source,
+            diagnostic: PolicyDiagnostic {
+                scope,
+                path,
+                source: cause,
+            },
+        })
     }
 
     pub(super) fn user_policy_path(&self) -> napi::Result<String> {

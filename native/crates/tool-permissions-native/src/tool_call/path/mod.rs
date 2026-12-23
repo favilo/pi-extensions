@@ -5,8 +5,8 @@ mod preview;
 pub(crate) mod read;
 pub(crate) mod write;
 
-use super::{ToolDecision, review::ReviewTool};
-use crate::audit::storage::append_permission_record;
+use super::{ToolDecision, custom::WORKER_FAILURE, review::ReviewTool};
+use crate::{audit::storage::append_permission_record, regress_worker::WorkerFailure};
 use napi::bindgen_prelude::{Function, JsObjectValue, Object, Unknown};
 use napi::{Env, JsValue, Result};
 use pi_api::NodeHost;
@@ -18,7 +18,7 @@ fn adopt_decision(input: &mut Object, path: &str, decision: ToolDecision) -> Res
     Ok(decision)
 }
 
-struct PathAudit<'a> {
+pub(super) struct PathAudit<'a> {
     env: Env,
     node: &'a NodeHost,
     tool: ReviewTool,
@@ -26,7 +26,7 @@ struct PathAudit<'a> {
 }
 
 impl<'a> PathAudit<'a> {
-    fn new(env: Env, node: &'a NodeHost, tool: ReviewTool, cwd: &'a str) -> Self {
+    pub(super) fn new(env: Env, node: &'a NodeHost, tool: ReviewTool, cwd: &'a str) -> Self {
         Self {
             env,
             node,
@@ -35,7 +35,16 @@ impl<'a> PathAudit<'a> {
         }
     }
 
-    fn record(&self, path: Option<&str>, decision: &str, reason: Option<&str>) {
+    pub(super) fn deny_worker(&self, path: &str, cause: WorkerFailure) -> ToolDecision {
+        self.record(Some(path), "deny_policy_worker", Some(cause.audit_reason()));
+        let reason = match cause {
+            WorkerFailure::Cancelled => "Permission policy evaluation was cancelled.",
+            _ => WORKER_FAILURE,
+        };
+        ToolDecision::Deny(reason.into())
+    }
+
+    pub(super) fn record(&self, path: Option<&str>, decision: &str, reason: Option<&str>) {
         let mut record =
             serde_json::json!({ "tool": self.tool.name(), "cwd": self.cwd, "decision": decision });
         if let Some(path) = path {

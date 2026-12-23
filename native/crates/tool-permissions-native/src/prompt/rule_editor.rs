@@ -52,6 +52,12 @@ fn examples_for(tool: &str, edit_only: bool) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RuleValidationMode {
+    Compatibility,
+    BoundedWorker,
+}
+
 pub(super) enum EditedRule {
     Rule(String),
     IncompleteDraft,
@@ -87,7 +93,12 @@ impl RuleEditorFile {
         }
     }
 
-    pub(super) fn read(&self, env: Env, fs: &NodeFileSystem) -> Result<EditedRule> {
+    pub(super) fn read(
+        &self,
+        env: Env,
+        fs: &NodeFileSystem,
+        validation: RuleValidationMode,
+    ) -> Result<EditedRule> {
         let source = fs.read_file(&env, &self.path, "utf8")?;
         let Some(line) = source
             .lines()
@@ -99,13 +110,18 @@ impl RuleEditorFile {
         let Ok(Value::Object(rule)) = serde_json::from_str(line) else {
             return Ok(EditedRule::None);
         };
-        let regex = JsRegExp::from_env(&env)?;
-        if !rule.values().all(|value| {
-            value
-                .as_str()
-                .is_some_and(|pattern| regex.validate(pattern).is_ok())
-        }) {
+        if rule.values().any(|value| !value.is_string()) {
             return Ok(EditedRule::None);
+        }
+        if matches!(validation, RuleValidationMode::Compatibility) {
+            let regex = JsRegExp::from_env(&env)?;
+            if !rule
+                .values()
+                .filter_map(Value::as_str)
+                .all(|pattern| regex.validate(pattern).is_ok())
+            {
+                return Ok(EditedRule::None);
+            }
         }
         Ok(if self.edit_only && !valid_custom_edit(line) {
             EditedRule::IncompleteDraft

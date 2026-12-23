@@ -8,6 +8,7 @@ mod path_trust;
 mod policy;
 mod prompt;
 mod registration;
+mod regress_worker;
 mod rule_save;
 mod sample_callback;
 mod tool_call;
@@ -26,6 +27,84 @@ use napi::bindgen_prelude::{FnArgs, FunctionRef, Promise, PromiseRaw};
 use napi::{Env, Error, Result};
 use napi_derive::napi;
 use pi_api::{NodeHost, NodePathHost};
+
+/// Match a permission pattern inside the isolated worker.
+///
+/// # Errors
+/// Returns `InvalidArg` if the regex pattern cannot be compiled.
+#[napi]
+pub fn match_permission_pattern_in_worker(
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned UTF-16 buffer"
+    )]
+    pattern: napi::bindgen_prelude::Utf16String,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned UTF-16 buffer"
+    )]
+    subject: napi::bindgen_prelude::Utf16String,
+) -> napi::Result<regress_worker::MatchOutcome> {
+    regress_worker::match_pattern(&pattern, &subject)
+        .map_err(|_| napi::Error::new(napi::Status::InvalidArg, "Invalid permission pattern"))
+}
+
+/// Evaluate a complete scoped policy in the isolated worker.
+///
+/// # Errors
+/// Returns `InvalidArg` for invalid policy and a host error if arguments cannot be read.
+#[napi]
+pub fn evaluate_permission_policy_in_worker(
+    env: Env,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned policy source"
+    )]
+    source: String,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned tool name"
+    )]
+    tool: String,
+    input: napi::bindgen_prelude::Unknown,
+) -> Result<PermissionDecision> {
+    policy::evaluate_in_worker(env, &source, &tool, input).map_err(|error| match error {
+        policy::WorkerPolicyError::Invalid(_) => {
+            Error::new(napi::Status::InvalidArg, "Invalid permission policy")
+        }
+        policy::WorkerPolicyError::Host(error) => error,
+    })
+}
+
+/// Evaluate ordered project and user policy snapshots within a single worker job.
+///
+/// # Errors
+/// Returns a host error if the input cannot be evaluated or a scope index cannot be represented.
+#[napi]
+pub fn evaluate_scoped_policies_in_worker(
+    env: Env,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes owned policy sources"
+    )]
+    sources: Vec<regress_worker::PolicySource>,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes an owned tool name"
+    )]
+    tool: String,
+    inputs: Vec<napi::bindgen_prelude::Unknown>,
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "N-API decodes the callback by value"
+    )]
+    legacy_toml: napi::bindgen_prelude::Function<String, Option<String>>,
+) -> Result<Vec<regress_worker::ScopedPolicyOutcome>> {
+    inputs
+        .into_iter()
+        .map(|input| regress_worker::evaluate_scopes(env, &sources, &tool, input, &legacy_toml))
+        .collect()
+}
 
 pub(crate) const CONTRACT_VERSION: i64 = 1;
 

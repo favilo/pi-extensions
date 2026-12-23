@@ -22,6 +22,7 @@ bash-ast = "0.8.22"
 toml = "1.1.5"
 serde = { version = "1.0.229", features = ["derive"] }
 regex = "1.13.1"
+regress = { version = "0.12.0", features = ["utf16"] }
 serde_json = "1.0.145"
 derive_more = { version = "2.1.1", features = ["from_str"] }
 ignore = "0.4.34"

@@ -36,6 +36,33 @@ impl<'env> LegacyInput<'env> {
         Ok(true)
     }
 
+    pub(super) fn matches_regress_rule(&self, rule: &HashMap<String, String>) -> Result<bool> {
+        for (field, pattern) in rule {
+            let Some(value) = self.field_value(field)? else {
+                return Ok(false);
+            };
+            let regex = crate::regress_worker::compile(pattern.encode_utf16()).map_err(|_| {
+                napi::Error::from_reason("Could not compile validated permission pattern")
+            })?;
+            let matched = if value.get_type()? == ValueType::String {
+                let text = value.coerce_to_string()?;
+                let len = text.utf16_len()?;
+                let units = text.into_utf16()?;
+                regex
+                    .find_from_ucs2(&units.as_slice()[..len], 0)
+                    .next()
+                    .is_some()
+            } else {
+                let units: Vec<_> = self.pattern_value(value)?.encode_utf16().collect();
+                regex.find_from_ucs2(&units, 0).next().is_some()
+            };
+            if !matched {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn field_value(&self, field: &str) -> Result<Option<Unknown<'env>>> {
         let mut value = self.arguments;
         for component in field.split('.') {

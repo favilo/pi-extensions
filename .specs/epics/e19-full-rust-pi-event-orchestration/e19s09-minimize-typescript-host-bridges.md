@@ -45,9 +45,9 @@ The Rust registration bridge still carries TypeScript callbacks that mix host OS
 
 ## Remaining work
 
-1. Preserve the now-tested TOML compatibility route and the fallback for order-dependent mixed-field rules when narrowing delegation. Do not rewrite policy files or reinterpret metadata. Keep the presentation fallback when the context lacks capabilities or session identity needed by the native review queue.
+1. Preserve the now-tested TOML compatibility route and the fallback for order-dependent mixed-field rules when narrowing delegation. Do not rewrite policy files or reinterpret metadata. Keep compatibility for presentation contexts the registered route cannot handle until parity is verified.
 2. Narrow the remaining compatibility authorizer as parity permits. The subagent path is already separate and remains deferred to e24. Exports share the native compatibility precheck: an already-matched deny does not delegate because of a later, unreachable rule. Keep delegation for unresolved TOML differences and reached mixed-field rules whose behavior depends on field order; do not turn an unsupported deny into a non-match or change the policy dialect.
-3. Keep Pi's presentation and editor primitives. Activated rich reviews now use Rust-owned queueing, preview placement and restoration, shortcut selection, and theme calls. The no-session path still uses the legacy presenter. Do not remove its steering or preview callbacks while compatibility or deferred subagents call them.
+3. Keep Pi's presentation and editor primitives. Registered rich reviews now require a session identity and use Rust-owned queueing, preview placement and restoration, shortcut selection, and theme calls. Anonymous registered TUI reviews block without invoking a presenter. Do not remove reverse steering or preview callbacks while the separate compatibility and deferred subagent authorizers still call them.
 
 Native registration can run without `authorizeToolCall` and fails closed on a
 request that would need it. This is not permission to omit the callback in

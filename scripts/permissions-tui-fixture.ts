@@ -3,7 +3,7 @@ import type {
   ExtensionAPI,
   ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
-import { realpathSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { Type } from "typebox";
@@ -22,6 +22,8 @@ const {
 }: {
   createAssistantMessageEventStream(): Stream;
 } = await import(resolveFrom("@earendil-works/pi-ai", piEntry));
+const { matchesKey }: typeof import("@earendil-works/pi-tui") =
+  await import(resolveFrom("@earendil-works/pi-tui", piEntry));
 
 const SMOKE_HELP = [
   'Offline Pi fixture. Type `fixture-tool TOOL_NAME {"argument":"value"}` to call a loaded tool.',
@@ -87,9 +89,9 @@ function registerPermissionSmokeTools(pi: ExtensionAPI) {
     },
   });
   pi.on("session_start", (_event, ctx) => {
-    // Cancel the real agent operation even while the custom review owns input.
+    // The smoke sends F12 directly to exercise a host abort while the review owns input.
     ctx.ui.onTerminalInput((data) => {
-      if (data !== "\x07") return;
+      if (!matchesKey(data, "f12")) return;
       ctx.abort();
       return { consume: true };
     });
@@ -135,7 +137,31 @@ function streamQueuedBash(stream: Stream, message: DoneEvent["message"]): void {
   }
 }
 
+function recordToolContext(pi: ExtensionAPI, path: string) {
+  let recorded = false;
+  pi.on("tool_call", (_event, ctx) => {
+    if (recorded) return;
+    recorded = true;
+    writeFileSync(
+      path,
+      JSON.stringify({
+        mode: ctx.mode,
+        hasUI: ctx.hasUI,
+        hasDirectSessionId:
+          "sessionId" in ctx &&
+          typeof ctx.sessionId === "string" &&
+          ctx.sessionId.length > 0,
+        hasManagerSessionId: Boolean(ctx.sessionManager?.getSessionId()),
+        hasConfirm: typeof ctx.ui.confirm === "function",
+        hasCustom: typeof ctx.ui.custom === "function",
+      }),
+    );
+  });
+}
+
 export default function fixture(pi: ExtensionAPI) {
+  const probe = process.env.PI_PERMISSION_CONTEXT_PROBE;
+  if (probe) recordToolContext(pi, probe);
   const manual = process.env.PI_SMOKE_USE_CONFIGURED_EXTENSIONS === "1";
   if (manual) {
     pi.on("session_start", () => {

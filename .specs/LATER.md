@@ -52,9 +52,19 @@ Capture offline screenshots or terminal transcripts in a design note for
 Bash, read-family, write, edit, custom-tool, and export reviews, plus policy
 warnings. Show the original tool card, active preview, and approval controls
 before and after settlement. Document which differences are intentional before
-making a consistency pass. Record durable design decisions in an ADR if needed.
+making a consistency pass. Include the tool call's `reason` in the inventory:
+record where it is shown or hidden for each card type. The Bash **Active review**
+currently hides it. As part of unifying the displays, make a supplied reason
+visible in the active review, with the full command or diff and separate approval
+controls. Record durable design decisions in an ADR if needed.
 
 Current distinction to verify: Bash can pin a separate **Active review** card;
 `edit` normally shows the diff in the original tool card with the companion
 renderer. The shared queue does not imply identical rendering.
 
+## Permissions editor improvements
+
+For Edit Only permissions editors, I want the regexes to be filled with the current
+pattern, and let the user delete the ones they don't care about.
+
+Also I want the cursor to be located on the pattern line for ease of editing

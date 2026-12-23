@@ -17,8 +17,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p "$scratch/agent" "$scratch/project"
-jq -n '{"tui.input.submit": "ctrl+y", "tui.input.newLine": "enter", "tui.editor.yank": []}' \
-  > "$scratch/agent/keybindings.json"
+jq -n '{
+  "tui.input.submit": "ctrl+y", "tui.input.newLine": "enter", "tui.editor.yank": [],
+  "app.interrupt": "f12", "app.editor.external": [], "tui.altScreen.searchNext": "enter"
+}' > "$scratch/agent/keybindings.json"
 TUI_SUBMIT_KEY=Ctrl+Y
 cat > "$scratch/editor" <<'EOF'
 #!/bin/sh
@@ -32,6 +34,7 @@ tui_start --rows 60 --cwd "$scratch/project" \
   --env PI_OFFLINE=1 --env "VISUAL=$scratch/editor" \
   --env PI_YOLO_MODE=0 --env PI_PERMISSION_YOLO=0 \
   --env PI_TOOL_PERMISSIONS_NATIVE_DISABLE=0 \
+  --env "PI_PERMISSION_CONTEXT_PROBE=$scratch/context.json" \
   --env "NODE_OPTIONS=${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-import-meta-resolve" \
   "$pi_bin" -- \
   --no-session --no-extensions --no-skills \
@@ -63,6 +66,8 @@ wait_for --stable
 submit 'Review the fixture command'
 wait_for 'Allow bash command?'
 wait_for SMOKE_PREVIEW
+jq -ce 'select(.mode == "tui" and .hasUI and .hasManagerSessionId and .hasConfirm and .hasCustom)' \
+  "$scratch/context.json"
 assert_preview_copies 2
 press Ctrl+O
 wait_for '13 lines'
@@ -82,10 +87,16 @@ wait_for 'Fixture turn finished'
 
 submit 'Cancel this review'
 wait_for 'Allow bash command?'
-press Ctrl+G
+press Escape
+wait_for 'Allow bash command?'
+press F12
 wait_for 'Operation aborted'
 wait_for --gone 'Allow bash command?'
 assert_tool_did_not_run
+jq -se '
+  [.[] | select(.tool == "bash" and .decision == "cancel") | .reason]
+  == ["parent_signal_aborted"]
+' "$scratch/.pi/tool-permissions/audit.log" >/dev/null
 
 submit 'Review after cancellation'
 wait_for 'Allow bash command?'

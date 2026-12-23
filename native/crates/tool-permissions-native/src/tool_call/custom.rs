@@ -3,12 +3,16 @@
 use super::{
     ToolDecision, argument_snapshot,
     review::{CustomReview, review_id},
-    scope::{PolicyError, Scope, ScopedDecision},
+    scope::{
+        PolicyError, PolicySnapshot, Scope, ScopedDecision, WorkerScopedDecision,
+        worker_scope_decision,
+    },
 };
 use crate::{
     audit::storage::append_permission_record,
     lifecycle_callbacks::yolo_mode_enabled,
     policy::{ArgumentPolicy, decision_for_arguments},
+    regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure},
 };
 use napi::{
     Env, JsValue, Result, ValueType,
@@ -84,6 +88,179 @@ pub(crate) fn authorize(
             Err(_) => return Ok(ToolDecision::Delegate),
         }
     }
+    unmatched(
+        env,
+        node,
+        CustomReviewRequest {
+            event,
+            context,
+            name,
+            cwd,
+            registered,
+            tui_available,
+        },
+    )
+}
+
+pub(crate) const WORKER_FAILURE: &str = "Could not complete permission policy evaluation.";
+
+pub(crate) struct WorkerPolicy {
+    pub(crate) name: String,
+    pub(crate) cwd: String,
+    snapshots: Vec<PolicySnapshot>,
+}
+
+pub(crate) enum CustomWorkerStart {
+    Ready(WorkerPolicy),
+    Immediate(ToolDecision),
+}
+
+impl WorkerPolicy {
+    pub(crate) fn prepare(
+        env: Env,
+        node: &NodeHost,
+        project: &ProjectConfig,
+        catalog: &ToolCatalog,
+        event: &Object,
+        context: &Object,
+        tui_available: bool,
+    ) -> Result<CustomWorkerStart> {
+        let name: String = event.get_named_property("toolName")?;
+        let cwd: String = context.get_named_property("cwd")?;
+        match catalog.contains(&env, &name)? {
+            Some(true) => {}
+            Some(false) => {
+                return unmatched(
+                    env,
+                    node,
+                    CustomReviewRequest {
+                        event,
+                        context,
+                        name,
+                        cwd,
+                        registered: false,
+                        tui_available,
+                    },
+                )
+                .map(CustomWorkerStart::Immediate);
+            }
+            None => {
+                return Ok(CustomWorkerStart::Immediate(ToolDecision::Deny(
+                    WORKER_FAILURE.into(),
+                )));
+            }
+        }
+        let fs = node.file_system();
+        let scoped_cwd = fs.realpath(&env, &cwd)?;
+        let snapshots = Scope {
+            env: &env,
+            fs,
+            project,
+        }
+        .snapshots(&scoped_cwd)?;
+        Ok(CustomWorkerStart::Ready(Self {
+            name,
+            cwd,
+            snapshots,
+        }))
+    }
+
+    pub(crate) fn take_sources(&mut self) -> Vec<PolicySource> {
+        self.snapshots
+            .iter_mut()
+            .map(PolicySnapshot::take_source)
+            .collect()
+    }
+
+    pub(crate) fn settle(
+        self,
+        env: Env,
+        node: &NodeHost,
+        event: &Object,
+        context: &Object,
+        outcome: std::result::Result<&ScopedPolicyOutcome, WorkerFailure>,
+        tui_available: bool,
+    ) -> Result<ToolDecision> {
+        let Self {
+            name,
+            cwd,
+            snapshots,
+        } = self;
+        let decision = match outcome.and_then(|outcome| worker_scope_decision(snapshots, outcome)) {
+            Ok(WorkerScopedDecision::Decision(decision)) => decision,
+            Ok(WorkerScopedDecision::Diagnostic(diagnostic)) => {
+                return diagnostic.into_decision(env, node, event, context, cwd, tui_available);
+            }
+            Err(cause) => return Ok(worker_denial(env, node, &name, &cwd, cause)),
+        };
+        match decision {
+            ScopedDecision::Allow(_) => Ok(settle(env, node, &name, &cwd, "allow_pattern", None)),
+            ScopedDecision::Deny(_) => {
+                let reason = format!("Blocked {name}: arguments match a configured deny rule.");
+                Ok(settle(env, node, &name, &cwd, "deny_pattern", Some(reason)))
+            }
+            ScopedDecision::Ask if yolo_mode_enabled(node, env)? => {
+                Ok(settle(env, node, &name, &cwd, "allow_pattern", None))
+            }
+            ScopedDecision::Ask => unmatched(
+                env,
+                node,
+                CustomReviewRequest {
+                    event,
+                    context,
+                    name,
+                    cwd,
+                    registered: true,
+                    tui_available,
+                },
+            ),
+        }
+    }
+}
+
+pub(super) fn worker_denial(
+    env: Env,
+    node: &NodeHost,
+    name: &str,
+    cwd: &str,
+    cause: WorkerFailure,
+) -> ToolDecision {
+    append_permission_record(
+        env,
+        node,
+        json!({
+            "tool": name, "cwd": cwd, "decision": "deny_policy_worker", "reason": cause.audit_reason(),
+        }),
+    );
+    let reason = match cause {
+        WorkerFailure::Cancelled => "Permission policy evaluation was cancelled.",
+        _ => WORKER_FAILURE,
+    };
+    ToolDecision::Deny(reason.into())
+}
+
+struct CustomReviewRequest<'call, 'js> {
+    event: &'call Object<'js>,
+    context: &'call Object<'js>,
+    name: String,
+    cwd: String,
+    registered: bool,
+    tui_available: bool,
+}
+
+fn unmatched(
+    env: Env,
+    node: &NodeHost,
+    review: CustomReviewRequest<'_, '_>,
+) -> Result<ToolDecision> {
+    let CustomReviewRequest {
+        event,
+        context,
+        name,
+        cwd,
+        registered,
+        tui_available,
+    } = review;
     match context.get::<bool>("hasUI")? {
         Some(false) => {}
         Some(true) => {
@@ -139,7 +316,6 @@ fn prepare_review(
         title: format!("Allow {name}?"),
         body: format!("{intro}\n\nTool: {name}\n\nArguments:\n{text}"),
         custom_tool: name,
-        input_json,
         rule_draft,
     }))
 }

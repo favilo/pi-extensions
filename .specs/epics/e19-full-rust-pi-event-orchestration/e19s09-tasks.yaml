@@ -179,8 +179,47 @@ tasks:
       A disagreement between Rust and ECMAScript, or agreement without a deny,
       keeps the existing fallback. Strict Clippy, CI checks, the full suite
       (47 Rust and 516 TypeScript passed, 1 skipped), ten bundled compatibility
-      regressions, and all three Pi smokes passed. The queued-edit smoke and
-      per-tool rendering audit are deferred
+      regressions, and all three Pi smokes passed. Activated destination, Bash,
+      and custom reviews no longer pass a raw input JSON copy to TypeScript;
+      legacy reviews keep it (RED 383a677b). Strict Clippy, seven targeted
+      bundled regressions, npm run check, the full suite (47 Rust and 517
+      TypeScript passed, 1 skipped), and all three Pi smokes passed. The first
+      check run hit the known background-Bash cancellation timing failure;
+      a full retry passed. Activated reviews now carry only display text and
+      the optional call reference, sticky header, and preview selected in Rust
+      (RED 1b50043b). At that slice, no-session requests kept the legacy payload. Strict
+      Clippy, all 120 bundled registration tests, npm run check, the full suite
+      (47 Rust and 517 TypeScript passed, 1 skipped), and all three Pi smokes
+      passed on this change. The [Pi CLI context audit](../../verifications/e19s09-pi-contexts.md)
+      observed a session-manager ID in all four tool-call modes (including
+      --no-session). The installed TUI and print/JSON/RPC smokes and npm run
+      check passed. The real SDK runner also supplied a manager ID with no mode
+      override; bundled Rust settled headless and confirm-only calls without a
+      TypeScript authorizer or rich presenter. Both SDK tests and npm run check
+      passed. The full suite passed on retry (47 Rust and 519 TypeScript,
+      1 skipped) after the known background-Bash cancellation timing failure.
+      Anonymous registered TUI reviews now block without calling the presenter
+      (RED faf23908). Rust sends only an activated display request, and the
+      registered TypeScript presenter no longer reconstructs legacy reviews.
+      Policy compatibility, plain confirmation routing, and e24 callbacks are
+      unchanged. Strict Clippy, bundled registration and SDK regressions,
+      npm run check, the full suite (47 Rust and 520 TypeScript passed, 1 skipped),
+      and the installed-Pi mode and preview smokes passed. Recognized RPC and
+      confirm-only reviews without a session ID also block without delegating
+      or calling the UI (RED 250ce284). Identified and unsupported review routes
+      retain their existing behavior. Strict Clippy, 127 bundled registration
+      and SDK regressions, npm run check, the full suite (47 Rust and 524
+      TypeScript passed, 1 skipped), and installed-Pi mode and preview smokes
+      passed. Outside the TUI and RPC modes, contexts without a callable
+      confirmation now block in Rust instead of delegating (RED 7859e06c).
+      Strict Clippy, 130 bundled registration and SDK tests, npm run check, the
+      full suite (47 Rust and 527 TypeScript passed, 1 skipped), and installed-Pi
+      mode and preview smokes passed. TUI contexts with missing or malformed
+      review controls also block; a callable custom UI without a registered
+      presenter still delegates (RED 3b5537bb). Strict Clippy, 134 registration
+      and SDK tests, npm run check, the full suite (47 Rust and 531 TypeScript
+      passed, 1 skipped), and the installed-Pi mode and preview smokes passed.
+      The queued-edit smoke and per-tool rendering audit are deferred
       in [Later](../../LATER.md#verify-and-align-permission-review-rendering-across-tools).
       Story traceability and story-tag coverage were skipped by user-directed
       waiver. Do not mark passing until the remaining non-deferred routes pass
