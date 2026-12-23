@@ -1398,6 +1398,67 @@ allow = [{}]
   }
 });
 
+test("production context exports enforce regress on the canonical destination but lookups do not", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-export-regress-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const project = join(directory, "project");
+  mkdirSync(project);
+  writeFileSync(
+    join(directory, "permissions.toml"),
+    `
+[permissions.write]
+deny = [{ path = '^/.*/..[.]json$' }]
+allow = [{}]
+`,
+  );
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = directory;
+  try {
+    const handlers = new Map<
+      string,
+      (event: unknown, context: unknown) => unknown
+    >();
+    toolPermissionPolicy({
+      registerCommand() {},
+      registerEntryRenderer() {},
+      on(name: string, handler: (event: unknown, context: unknown) => unknown) {
+        handlers.set(name, handler);
+      },
+    } as never);
+    const call = handlers.get("tool_call");
+    assert.ok(call);
+    const context = { cwd: project, hasUI: false, mode: "json" };
+    const input = { id: "fixture-child", full_context: "@😀.json" };
+    assert.equal(
+      await call(
+        {
+          toolName: "subagent_result",
+          toolCallId: "plain-lookup",
+          input: { id: input.id },
+        },
+        context,
+      ),
+      undefined,
+    );
+    assert.deepEqual(
+      await call(
+        { toolName: "subagent_result", toolCallId: "regress-export", input },
+        context,
+      ),
+      {
+        block: true,
+        reason: "Blocked write: arguments match a configured deny rule.",
+      },
+    );
+    const target = join(realpathSync(project), "😀.json");
+    assert.equal(input.full_context, target);
+    assert.equal(existsSync(target), false);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  }
+});
+
 test("the native permission prompt renders a write diff exceeding 1000 lines in full", async () => {
   initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
