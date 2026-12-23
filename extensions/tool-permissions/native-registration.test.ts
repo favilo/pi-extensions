@@ -1032,7 +1032,8 @@ test("a registered save key writes through NodeHost without a TypeScript persist
   assert.equal(permissionDecision(policy.read, { path: review.path }), "allow");
 });
 
-test("Rust prepares and reads back a registered rule file with a launch-only editor adapter", async (t) => {
+test("Rust validates and saves an edited lookahead with the bounded worker", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
   const tool = "mcp__fixture__lookup";
   const controller = new AbortController();
   const openedFiles: string[] = [];
@@ -1040,6 +1041,12 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
   const saveNotices: unknown[] = [];
   const fixture = createExportFixture(t, {
     registeredTools: [tool],
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, {
+        timeoutMs: 5_000,
+        signal,
+      }),
+    }),
     async presentPermissionReview(_review, _context, activation) {
       assert.ok(activation);
       const painter = {
@@ -1071,7 +1078,12 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
         painter,
       );
       renderedHints.push(render(120).join("\n"));
-      let outcome: NativeReviewIntent = { decision: "deny" };
+      let finish!: (outcome: NativeReviewIntent) => void;
+      const verdict = new Promise<NativeReviewIntent>((resolve) => {
+        finish = resolve;
+      });
+      const cancel = () => finish({ decision: "deny" });
+      activation.signal.addEventListener("abort", cancel, { once: true });
       const host = {
         decode: (key: string) => ({
           expand: false,
@@ -1091,9 +1103,7 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
           redraw: () => {},
           forwardToEditor: () => assert.fail("unexpected editor input"),
           steeringText: () => "",
-          finish: (verdict: NativeReviewIntent) => {
-            outcome = verdict;
-          },
+          finish,
           persistence: {
             nodeHost,
             projectConfig: {
@@ -1105,7 +1115,10 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
               intent: string,
               scope: string,
               result: { outcome: string },
-            ) => saveNotices.push([intent, scope, result.outcome]),
+            ) => {
+              saveNotices.push([intent, scope, result.outcome]);
+              if (result.outcome !== "allow_current") cancel();
+            },
           },
           editor: {
             async launch(path: string) {
@@ -1117,7 +1130,7 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
               if (late) controller.abort();
               writeFileSync(
                 path,
-                `# Edited rule\n\n{"query":"^${late ? "late" : "fixture"}$"}\n`,
+                `# Edited rule\n\n{"query":"${late ? "^late$" : "(?=fixture)^fixture$"}"}\n`,
               );
               return true;
             },
@@ -1128,8 +1141,9 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
       const input = activation.interaction.createInputHandler(host);
       input("save-user"); // An edit-only review must ignore this raw chord.
       input("edit-user");
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      return outcome;
+      return verdict.finally(() =>
+        activation.signal.removeEventListener("abort", cancel),
+      );
     },
   });
 
@@ -1153,7 +1167,7 @@ test("Rust prepares and reads back a registered rule file with a launch-only edi
   assert.deepEqual(saveNotices, [["edited", "user", "allow_current"]]);
   const policyPath = join(fixture.root, "permissions.toml");
   const saved = readFileSync(policyPath, "utf8");
-  assert.match(saved, /query = "\^fixture\$"/);
+  assert.ok(saved.includes('query = "(?=fixture)^fixture$"'));
 
   const cancelled = await fixture.callTool(
     tool,
