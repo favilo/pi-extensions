@@ -110,6 +110,11 @@ pub(crate) struct WorkerPolicy {
     snapshots: Vec<PolicySnapshot>,
 }
 
+pub(crate) enum CustomWorkerStart {
+    Ready(WorkerPolicy),
+    Immediate(ToolDecision),
+}
+
 impl WorkerPolicy {
     pub(crate) fn prepare(
         env: Env,
@@ -118,12 +123,33 @@ impl WorkerPolicy {
         catalog: &ToolCatalog,
         event: &Object,
         context: &Object,
-    ) -> Result<Option<Self>> {
+        tui_available: bool,
+    ) -> Result<CustomWorkerStart> {
         let name: String = event.get_named_property("toolName")?;
-        if catalog.contains(&env, &name)? != Some(true) {
-            return Ok(None);
-        }
         let cwd: String = context.get_named_property("cwd")?;
+        match catalog.contains(&env, &name)? {
+            Some(true) => {}
+            Some(false) => {
+                return unmatched(
+                    env,
+                    node,
+                    CustomReviewRequest {
+                        event,
+                        context,
+                        name,
+                        cwd,
+                        registered: false,
+                        tui_available,
+                    },
+                )
+                .map(CustomWorkerStart::Immediate);
+            }
+            None => {
+                return Ok(CustomWorkerStart::Immediate(ToolDecision::Deny(
+                    WORKER_FAILURE.into(),
+                )));
+            }
+        }
         let fs = node.file_system();
         let scoped_cwd = fs.realpath(&env, &cwd)?;
         let snapshots = Scope {
@@ -132,7 +158,7 @@ impl WorkerPolicy {
             project,
         }
         .snapshots(&scoped_cwd)?;
-        Ok(Some(Self {
+        Ok(CustomWorkerStart::Ready(Self {
             name,
             cwd,
             snapshots,

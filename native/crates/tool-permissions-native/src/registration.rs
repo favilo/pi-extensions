@@ -364,12 +364,22 @@ impl ToolAuthorization {
         context: Object<'static>,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<Option<PendingToolCall>> {
+        let missing_preflight = || {
+            if self.policy_worker.is_some() {
+                return PromiseRaw::resolve(
+                    &env,
+                    Either3::A(blocked(env, path::edit::UNAVAILABLE)?),
+                )
+                .map(Some);
+            }
+            Ok(None)
+        };
         let (Some(project), Some(engine)) = (&self.project, &self.edit) else {
-            return Ok(None);
+            return missing_preflight();
         };
         let (destination, pending) =
             match path::edit::start(env, &self.node, project, engine, &event, &context)? {
-                path::edit::Preflight::Delegate => return Ok(None),
+                path::edit::Preflight::Delegate => return missing_preflight(),
                 path::edit::Preflight::Deny(reason) => {
                     return PromiseRaw::resolve(&env, Either3::A(blocked(env, &reason)?)).map(Some);
                 }
@@ -466,12 +476,7 @@ impl ToolAuthorization {
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<PendingToolCall> {
         let target = WorkerTarget::Mutation(WorkerMutationTarget::Edit(Box::new(edit)));
-        if let Some(pending) =
-            self.resolve_with_worker(env, event, context, target, active.clone())?
-        {
-            return Ok(pending);
-        }
-        self.delegate(env, event, context.to_unknown(), active)
+        self.resolve_with_worker(env, event, context, target, active)
     }
 
     fn prepare_policy_work(
@@ -500,16 +505,20 @@ impl ToolAuthorization {
                 WorkerRoute::Bash(job.policy)
             }
             WorkerTarget::Registered(AuthorizationRoute::Custom) => {
-                let Some(mut policy) = custom::WorkerPolicy::prepare(
+                use custom::CustomWorkerStart;
+                let mut policy = match custom::WorkerPolicy::prepare(
                     env,
                     &self.node,
                     project,
                     &self.catalog,
                     event,
                     context,
-                )?
-                else {
-                    return Ok(None);
+                    self.tui.is_some(),
+                )? {
+                    CustomWorkerStart::Ready(policy) => policy,
+                    CustomWorkerStart::Immediate(decision) => {
+                        return Ok(Some(PreparedPolicyWork::Immediate(decision)));
+                    }
                 };
                 request.sources = policy.take_sources();
                 WorkerRoute::Custom(policy)
@@ -570,21 +579,21 @@ impl ToolAuthorization {
         context: Object<'static>,
         target: WorkerTarget,
         active: impl Fn() -> bool + Clone + 'static,
-    ) -> Result<Option<PendingToolCall>> {
+    ) -> Result<PendingToolCall> {
+        let failed =
+            || PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?));
         let (Some(project), Some(worker)) = (&self.project, &self.policy_worker) else {
-            return Ok(None);
-        };
-        let failed = || {
-            PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?)).map(Some)
+            return failed();
         };
         let (route, request) =
             match self.prepare_policy_work(env, project, &event, &context, target) {
                 Ok(Some(PreparedPolicyWork::Worker { route, request })) => (route, request),
                 Ok(Some(PreparedPolicyWork::Immediate(decision))) => {
-                    return self.present(env, decision, context, custom::WORKER_FAILURE, active);
+                    return self
+                        .present(env, decision, context, custom::WORKER_FAILURE, active)?
+                        .map_or_else(failed, Ok);
                 }
-                Ok(None) => return Ok(None),
-                Err(_) => return failed(),
+                Ok(None) | Err(_) => return failed(),
             };
         let Ok(pending) = worker.borrow_back(&env)?.call(request) else {
             return failed();
@@ -632,11 +641,9 @@ impl ToolAuthorization {
         let then: Function<Function<PolicyWorkerReply, PendingToolCall>, PendingToolCall> =
             pending.get_named_property("then")?;
         let result = then.apply(pending, resume.bind(call)?)?;
-        result
-            .catch(|error: CallbackContext<Unknown>| {
-                Ok(Either3::A(blocked(error.env, custom::WORKER_FAILURE)?))
-            })
-            .map(Some)
+        result.catch(|error: CallbackContext<Unknown>| {
+            Ok(Either3::A(blocked(error.env, custom::WORKER_FAILURE)?))
+        })
     }
 
     fn settle_policy_work(
@@ -718,11 +725,12 @@ impl ToolAuthorization {
             | AuthorizationRoute::ResultExport => Some(WorkerTarget::Registered(route)),
             _ => None,
         };
-        if let Some(target) = worker_target
-            && let Some(decision) =
-                self.resolve_with_worker(env, event, context, target, active.clone())?
+        if self.policy_worker.is_some()
+            && let Some(target) = worker_target
         {
-            return Ok(Some(decision));
+            return self
+                .resolve_with_worker(env, event, context, target, active)
+                .map(Some);
         }
         let event = &event;
         let Some(project) = &self.project else {

@@ -1068,6 +1068,37 @@ test("worker-backed authorization blocks without a tool catalog", async (t) => {
   });
 });
 
+test("worker-backed authorization still reviews unregistered tools in Rust", async (t) => {
+  const tool = "fixture_lookup";
+  const reviews: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    registeredTools: [],
+    yolo: true,
+    async evaluatePolicy() {
+      assert.fail(
+        "the worker must not evaluate rules for an unregistered tool",
+      );
+    },
+    async presentPermissionReview(review, _context, activation) {
+      assert.ok(activation);
+      reviews.push(review);
+      return { decision: "deny" };
+    },
+  });
+  assert.deepEqual(
+    await fixture.callTool(
+      tool,
+      { query: "fixture" },
+      { hasUI: true, mode: "tui" },
+    ),
+    {
+      result: { block: true, reason: `User denied ${tool}.` },
+      delegated: false,
+    },
+  );
+  assert.equal(reviews.length, 1);
+});
+
 test("Rust validates and saves an edited lookahead with the bounded worker", async (t) => {
   const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
   const tool = "mcp__fixture__lookup";
