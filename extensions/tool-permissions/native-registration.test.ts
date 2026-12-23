@@ -310,6 +310,7 @@ function createExportFixture(
     trustProject?: boolean;
     yolo?: boolean;
     compatibility?: boolean;
+    editPreflight?: boolean;
     registeredTools?: string[];
     evaluatePolicy?: NativeRegistrationBridge["evaluatePolicy"];
     fileSystem?: Partial<typeof nodeHost.fileSystem>;
@@ -367,7 +368,7 @@ function createExportFixture(
         ? { renderText: (text: string) => [text] }
         : undefined,
       diffPreview: options.diffPreview,
-      editPreflight: dryRunEdit,
+      editPreflight: options.editPreflight === false ? undefined : dryRunEdit,
       projectConfig: {
         agentDir: () => root,
         configDirName: ".pi",
@@ -1030,6 +1031,41 @@ test("a registered save key writes through NodeHost without a TypeScript persist
     readFileSync(join(fixture.root, "permissions.toml"), "utf8"),
   );
   assert.equal(permissionDecision(policy.read, { path: review.path }), "allow");
+});
+
+test("worker-backed authorization blocks when edit preflight is unavailable", async (t) => {
+  const fixture = createExportFixture(t, {
+    editPreflight: false,
+    yolo: true,
+    async evaluatePolicy() {
+      assert.fail("an edit must pass preflight before starting the worker");
+    },
+  });
+  const edit = await fixture.editPath("fixture.txt", [
+    { oldText: "before", newText: "after" },
+  ]);
+  assert.equal(edit.delegated, false);
+  assert.deepEqual(edit.result, {
+    block: true,
+    reason: "Could not validate edit before permission review.",
+  });
+});
+
+test("worker-backed authorization blocks without a tool catalog", async (t) => {
+  const fixture = createExportFixture(t, {
+    yolo: true,
+    async evaluatePolicy() {
+      assert.fail("the worker must not run without a tool catalog");
+    },
+  });
+  const result = await fixture.callTool("fixture_lookup", { query: "fixture" });
+  assert.deepEqual(result, {
+    result: {
+      block: true,
+      reason: "Could not complete permission policy evaluation.",
+    },
+    delegated: false,
+  });
 });
 
 test("Rust validates and saves an edited lookahead with the bounded worker", async (t) => {
