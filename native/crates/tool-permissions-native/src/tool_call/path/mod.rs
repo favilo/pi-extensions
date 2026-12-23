@@ -18,7 +18,7 @@ fn adopt_decision(input: &mut Object, path: &str, decision: ToolDecision) -> Res
     Ok(decision)
 }
 
-struct PathAudit<'a> {
+pub(super) struct PathAudit<'a> {
     env: Env,
     node: &'a NodeHost,
     tool: ReviewTool,
@@ -26,7 +26,7 @@ struct PathAudit<'a> {
 }
 
 impl<'a> PathAudit<'a> {
-    fn new(env: Env, node: &'a NodeHost, tool: ReviewTool, cwd: &'a str) -> Self {
+    pub(super) fn new(env: Env, node: &'a NodeHost, tool: ReviewTool, cwd: &'a str) -> Self {
         Self {
             env,
             node,
@@ -35,7 +35,7 @@ impl<'a> PathAudit<'a> {
         }
     }
 
-    fn deny_worker(&self, path: &str, cause: WorkerFailure) -> ToolDecision {
+    pub(super) fn deny_worker(&self, path: &str, cause: WorkerFailure) -> ToolDecision {
         self.record(Some(path), "deny_policy_worker", Some(cause.audit_reason()));
         let reason = match cause {
             WorkerFailure::Cancelled => "Permission policy evaluation was cancelled.",
@@ -44,7 +44,7 @@ impl<'a> PathAudit<'a> {
         ToolDecision::Deny(reason.into())
     }
 
-    fn record(&self, path: Option<&str>, decision: &str, reason: Option<&str>) {
+    pub(super) fn record(&self, path: Option<&str>, decision: &str, reason: Option<&str>) {
         let mut record =
             serde_json::json!({ "tool": self.tool.name(), "cwd": self.cwd, "decision": decision });
         if let Some(path) = path {

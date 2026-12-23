@@ -259,6 +259,7 @@ enum WorkerRoute {
     Custom(custom::WorkerPolicy),
     Read(path::read::WorkerRead),
     Mutation(WorkerMutation),
+    Export(export::WorkerExport),
 }
 
 enum WorkerTarget {
@@ -528,6 +529,20 @@ impl ToolAuthorization {
                 request.sources = prepared.policy.take_sources();
                 WorkerRoute::Read(prepared.policy)
             }
+            WorkerTarget::Registered(AuthorizationRoute::ResultExport) => {
+                let mut prepared = match export::WorkerExport::prepare(
+                    env, &self.node, project, event, context,
+                )? {
+                    export::ExportWorkerStart::Ready(prepared) => prepared,
+                    export::ExportWorkerStart::Denied(decision) => {
+                        return Ok(Some(PreparedPolicyWork::Immediate(decision)));
+                    }
+                };
+                request.tool = "write".into();
+                request.inputs = vec![prepared.arguments];
+                request.sources = prepared.policy.take_sources();
+                WorkerRoute::Export(prepared.policy)
+            }
             WorkerTarget::Mutation(mutation) => {
                 let mut prepared = match WorkerMutation::prepare(
                     env, &self.node, project, event, context, mutation,
@@ -661,6 +676,16 @@ impl ToolAuthorization {
                     single_worker_outcome(result),
                 )
             }
+            WorkerRoute::Export(policy) => policy.settle(
+                export::ExportPresentation {
+                    env,
+                    node,
+                    event,
+                    context,
+                    tui_available: tui,
+                },
+                single_worker_outcome(result),
+            ),
             WorkerRoute::Mutation(policy) => policy.settle(
                 path::write::MutationPresentation {
                     env,
@@ -689,7 +714,8 @@ impl ToolAuthorization {
             }
             AuthorizationRoute::Custom
             | AuthorizationRoute::Bash
-            | AuthorizationRoute::ReadPath(_) => Some(WorkerTarget::Registered(route)),
+            | AuthorizationRoute::ReadPath(_)
+            | AuthorizationRoute::ResultExport => Some(WorkerTarget::Registered(route)),
             _ => None,
         };
         if let Some(target) = worker_target

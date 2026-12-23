@@ -19,6 +19,8 @@ Bash submits its full arguments, raw command, and parsed subcommands in one batc
 
 Writes and preflighted edits now submit canonical arguments under `permissions.write`. Failed edit preflight blocks before worker evaluation. Rust retains `.aiignore`, path containment, approval decisions, and preview preparation. Containment alone allows ordinary in-project reads, not writes; unmatched local and external writes still require approval.
 
-Context exports have not switched. Wire export and permission rule validation and saving before removing the old regex engines from rule evaluation. Verify legacy TOML and scope behavior on each moved route.
+Context exports now check only the canonical destination under `permissions.write`. Ordinary subagent result lookups do not start a worker. An unmatched export still requires approval, even inside the project; a worker timeout blocks before any prompt or YOLO.
+
+Permission rule validation and saving have not switched. Use the bounded matcher for edited-rule validation before removing the old regex engines from rule evaluation and the general compatibility authorizer.
 
 The earlier review's retain recommendation is superseded as a target, not as runtime evidence: its worker isolation, full policy parity, and fail-closed requirements still apply. Skip story traceability generation and story-tag coverage under the user-directed waiver.

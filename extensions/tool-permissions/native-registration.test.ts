@@ -2392,8 +2392,16 @@ test("Rust blocks a subagent context export whose destination parent cannot be r
   assert.equal(audit.path, undefined);
 });
 
-test("Rust presents and settles an export review through Pi's RPC confirmation", async (t) => {
-  const fixture = createExportFixture(t);
+test("Rust presents and settles a worker-backed export review through Pi's RPC confirmation", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
+  const fixture = createExportFixture(t, {
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, {
+        timeoutMs: 5_000,
+        signal,
+      }),
+    }),
+  });
   const confirmations: Array<{ title: string; body: string }> = [];
 
   const exported = await fixture.exportContext("@export.json", {
@@ -2601,6 +2609,43 @@ test("Rust denies a headless export when the write policy cannot be read, even i
   assert.equal(audit.tool, "permissions");
   assert.equal(audit.reason, reason);
   assert.equal(audit.path, undefined);
+});
+
+test("an export worker timeout cannot fall through to a prompt, an allow rule, or YOLO", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
+  const fixture = createExportFixture(t, {
+    yolo: true,
+    async evaluatePolicy({ signal, ...request }) {
+      assert.equal(request.tool, "write");
+      assert.deepEqual(request.inputs, [{ path: fixture.expectedPath }]);
+      return {
+        outcomes: await evaluatePolicyBatch(request, { timeoutMs: 1, signal }),
+      };
+    },
+    presentPermissionReview() {
+      assert.fail("an interrupted export policy check must not prompt");
+    },
+  });
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\nallow = [{}]\n",
+  );
+  assert.deepEqual(
+    await fixture.exportContext("@export.json", { hasUI: true, mode: "tui" }),
+    {
+      result: {
+        block: true,
+        reason: "Could not complete permission policy evaluation.",
+      },
+      delegated: false,
+      path: fixture.expectedPath,
+    },
+  );
+  const audit = fixture.readAudit();
+  assert.equal(audit.tool, "write");
+  assert.equal(audit.decision, "deny_policy_worker");
+  assert.equal(audit.reason, "timeout");
+  assert.equal(existsSync(fixture.expectedPath), false);
 });
 
 test("Rust presents an unreadable export policy warning in RPC before applying YOLO", async (t) => {
