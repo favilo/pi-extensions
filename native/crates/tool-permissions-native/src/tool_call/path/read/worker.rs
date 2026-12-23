@@ -7,7 +7,6 @@ use crate::{
     regress_worker::{PolicySource, ScopedPolicyOutcome, WorkerFailure},
     tool_call::{
         ToolDecision,
-        custom::WORKER_FAILURE,
         review::ReviewTool,
         scope::{PolicySnapshot, WorkerScopedDecision, worker_scope_decision},
     },
@@ -82,20 +81,10 @@ impl WorkerRead {
             Ok(WorkerScopedDecision::Decision(decision)) => Ok(decision),
             Ok(WorkerScopedDecision::Diagnostic(diagnostic)) => Err(diagnostic),
             Err(cause) => {
-                let reason = match cause {
-                    WorkerFailure::Cancelled => "Permission policy evaluation was cancelled.",
-                    _ => WORKER_FAILURE,
-                };
-                PathAudit::new(presentation.env, presentation.node, call.tool, &call.cwd).record(
-                    Some(&call.target.path),
-                    "deny_policy_worker",
-                    Some(cause.audit_reason()),
-                );
-                return adopt_decision(
-                    &mut input,
-                    &call.target.path,
-                    ToolDecision::Deny(reason.into()),
-                );
+                let audit =
+                    PathAudit::new(presentation.env, presentation.node, call.tool, &call.cwd);
+                let decision = audit.deny_worker(&call.target.path, cause);
+                return adopt_decision(&mut input, &call.target.path, decision);
             }
         };
         call.settle(presentation, input, configured)

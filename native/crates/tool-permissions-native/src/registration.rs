@@ -13,7 +13,9 @@ use napi::bindgen_prelude::{
 use napi::{Env, Error, JsValue, Result};
 use napi_derive::napi;
 use parking_lot::Mutex;
-use path::write::Mutation;
+use path::write::{
+    Mutation, MutationWorkerStart, PreflightedEdit, WorkerMutation, WorkerMutationTarget,
+};
 use pi_api::{
     Bridge, EditDryRun, EditEngine, NodeHost, OnCallback, ProjectConfig, ScopedPi, TextDiff,
     ToolCatalog,
@@ -256,6 +258,12 @@ enum WorkerRoute {
     Bash(WorkerBash),
     Custom(custom::WorkerPolicy),
     Read(path::read::WorkerRead),
+    Mutation(WorkerMutation),
+}
+
+enum WorkerTarget {
+    Registered(AuthorizationRoute),
+    Mutation(WorkerMutationTarget),
 }
 
 enum PreparedPolicyWork {
@@ -402,6 +410,18 @@ impl ToolAuthorization {
                     )?;
                     ToolDecision::Deny(reason.into())
                 }
+                Either::B(contents) if authorization.policy_worker.is_some() => {
+                    return authorization.resolve_worker_edit(
+                        env,
+                        event,
+                        context,
+                        PreflightedEdit {
+                            destination,
+                            contents,
+                        },
+                        active.clone(),
+                    );
+                }
                 Either::B(contents) => path::write::authorize(
                     env,
                     &authorization.node,
@@ -436,13 +456,30 @@ impl ToolAuthorization {
             .map(Some)
     }
 
+    fn resolve_worker_edit(
+        self: &Rc<Self>,
+        env: Env,
+        event: Object<'static>,
+        context: Object<'static>,
+        edit: PreflightedEdit,
+        active: impl Fn() -> bool + Clone + 'static,
+    ) -> Result<PendingToolCall> {
+        let target = WorkerTarget::Mutation(WorkerMutationTarget::Edit(Box::new(edit)));
+        if let Some(pending) =
+            self.resolve_with_worker(env, event, context, target, active.clone())?
+        {
+            return Ok(pending);
+        }
+        self.delegate(env, event, context.to_unknown(), active)
+    }
+
     fn prepare_policy_work(
         &self,
         env: Env,
         project: &ProjectConfig,
         event: &Object<'static>,
         context: &Object<'static>,
-        route: AuthorizationRoute,
+        target: WorkerTarget,
     ) -> Result<Option<PreparedPolicyWork>> {
         let mut request = PolicyWorkerRequest {
             sources: Vec::new(),
@@ -451,8 +488,8 @@ impl ToolAuthorization {
             commands: Vec::new(),
             signal: context.get("signal")?,
         };
-        let route = match route {
-            AuthorizationRoute::Bash => {
+        let route = match target {
+            WorkerTarget::Registered(AuthorizationRoute::Bash) => {
                 let Some(mut job) = WorkerBash::prepare(env, &self.node, project, event, context)?
                 else {
                     return Ok(None);
@@ -461,7 +498,7 @@ impl ToolAuthorization {
                 request.commands = job.commands;
                 WorkerRoute::Bash(job.policy)
             }
-            AuthorizationRoute::Custom => {
+            WorkerTarget::Registered(AuthorizationRoute::Custom) => {
                 let Some(mut policy) = custom::WorkerPolicy::prepare(
                     env,
                     &self.node,
@@ -476,7 +513,7 @@ impl ToolAuthorization {
                 request.sources = policy.take_sources();
                 WorkerRoute::Custom(policy)
             }
-            AuthorizationRoute::ReadPath(tool) => {
+            WorkerTarget::Registered(AuthorizationRoute::ReadPath(tool)) => {
                 use path::read::{ReadWorkerStart, WorkerRead};
                 let mut prepared =
                     match WorkerRead::prepare(env, &self.node, project, event, context, tool)? {
@@ -491,7 +528,22 @@ impl ToolAuthorization {
                 request.sources = prepared.policy.take_sources();
                 WorkerRoute::Read(prepared.policy)
             }
-            _ => return Ok(None),
+            WorkerTarget::Mutation(mutation) => {
+                let mut prepared = match WorkerMutation::prepare(
+                    env, &self.node, project, event, context, mutation,
+                )? {
+                    MutationWorkerStart::Ready(prepared) => prepared,
+                    MutationWorkerStart::Denied(decision) => {
+                        return Ok(Some(PreparedPolicyWork::Immediate(decision)));
+                    }
+                    MutationWorkerStart::Unsupported => return Ok(None),
+                };
+                request.tool = "write".into();
+                request.inputs = vec![prepared.arguments];
+                request.sources = prepared.policy.take_sources();
+                WorkerRoute::Mutation(prepared.policy)
+            }
+            WorkerTarget::Registered(_) => return Ok(None),
         };
         Ok(Some(PreparedPolicyWork::Worker { route, request }))
     }
@@ -501,7 +553,7 @@ impl ToolAuthorization {
         env: Env,
         event: Object<'static>,
         context: Object<'static>,
-        route: AuthorizationRoute,
+        target: WorkerTarget,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<Option<PendingToolCall>> {
         let (Some(project), Some(worker)) = (&self.project, &self.policy_worker) else {
@@ -510,15 +562,15 @@ impl ToolAuthorization {
         let failed = || {
             PromiseRaw::resolve(&env, Either3::A(blocked(env, custom::WORKER_FAILURE)?)).map(Some)
         };
-        let (route, request) = match self.prepare_policy_work(env, project, &event, &context, route)
-        {
-            Ok(Some(PreparedPolicyWork::Worker { route, request })) => (route, request),
-            Ok(Some(PreparedPolicyWork::Immediate(decision))) => {
-                return self.present(env, decision, context, custom::WORKER_FAILURE, active);
-            }
-            Ok(None) => return Ok(None),
-            Err(_) => return failed(),
-        };
+        let (route, request) =
+            match self.prepare_policy_work(env, project, &event, &context, target) {
+                Ok(Some(PreparedPolicyWork::Worker { route, request })) => (route, request),
+                Ok(Some(PreparedPolicyWork::Immediate(decision))) => {
+                    return self.present(env, decision, context, custom::WORKER_FAILURE, active);
+                }
+                Ok(None) => return Ok(None),
+                Err(_) => return failed(),
+            };
         let Ok(pending) = worker.borrow_back(&env)?.call(request) else {
             return failed();
         };
@@ -542,38 +594,8 @@ impl ToolAuthorization {
                 (Some(outcomes), None) => Ok(outcomes),
                 (_, failure) => Err(failure.unwrap_or(WorkerFailure::Unavailable)),
             };
-            let tui = authorization.tui.is_some();
-            let node = &authorization.node;
-            let decision = match route {
-                WorkerRoute::Bash(policy) => {
-                    policy.settle(env, node, &event, &context, result, tui)
-                }
-                WorkerRoute::Custom(policy) => policy.settle(
-                    env,
-                    node,
-                    &event,
-                    &context,
-                    single_worker_outcome(result),
-                    tui,
-                ),
-                WorkerRoute::Read(policy) => {
-                    let project = authorization
-                        .project
-                        .as_ref()
-                        .ok_or_else(|| Error::from_reason(custom::WORKER_FAILURE))?;
-                    policy.settle(
-                        path::read::ReadPresentation {
-                            env,
-                            node,
-                            project,
-                            event: &event,
-                            context: &context,
-                            tui_available: tui,
-                        },
-                        single_worker_outcome(result),
-                    )
-                }
-            }?;
+            let decision =
+                authorization.settle_policy_work(env, &event, &context, route, result)?;
             let pending = authorization.present(
                 env,
                 decision,
@@ -602,6 +624,57 @@ impl ToolAuthorization {
             .map(Some)
     }
 
+    fn settle_policy_work(
+        &self,
+        env: Env,
+        event: &Object,
+        context: &Object,
+        route: WorkerRoute,
+        result: std::result::Result<&[ScopedPolicyOutcome], WorkerFailure>,
+    ) -> Result<ToolDecision> {
+        let tui = self.tui.is_some();
+        let node = &self.node;
+        match route {
+            WorkerRoute::Bash(policy) => policy.settle(env, node, event, context, result, tui),
+            WorkerRoute::Custom(policy) => policy.settle(
+                env,
+                node,
+                event,
+                context,
+                single_worker_outcome(result),
+                tui,
+            ),
+            WorkerRoute::Read(policy) => {
+                let project = self
+                    .project
+                    .as_ref()
+                    .ok_or_else(|| Error::from_reason(custom::WORKER_FAILURE))?;
+                policy.settle(
+                    path::read::ReadPresentation {
+                        env,
+                        node,
+                        project,
+                        event,
+                        context,
+                        tui_available: tui,
+                    },
+                    single_worker_outcome(result),
+                )
+            }
+            WorkerRoute::Mutation(policy) => policy.settle(
+                path::write::MutationPresentation {
+                    env,
+                    node,
+                    event,
+                    context,
+                    tui_available: tui,
+                    formatter: self.diff.as_ref(),
+                },
+                single_worker_outcome(result),
+            ),
+        }
+    }
+
     fn resolve_tool(
         self: &Rc<Self>,
         env: Env,
@@ -610,11 +683,18 @@ impl ToolAuthorization {
         route: AuthorizationRoute,
         active: impl Fn() -> bool + Clone + 'static,
     ) -> Result<Option<PendingToolCall>> {
-        if matches!(
-            route,
-            AuthorizationRoute::Custom | AuthorizationRoute::Bash | AuthorizationRoute::ReadPath(_)
-        ) && let Some(decision) =
-            self.resolve_with_worker(env, event, context, route, active.clone())?
+        let worker_target = match route {
+            AuthorizationRoute::WritePath => {
+                Some(WorkerTarget::Mutation(WorkerMutationTarget::Write))
+            }
+            AuthorizationRoute::Custom
+            | AuthorizationRoute::Bash
+            | AuthorizationRoute::ReadPath(_) => Some(WorkerTarget::Registered(route)),
+            _ => None,
+        };
+        if let Some(target) = worker_target
+            && let Some(decision) =
+                self.resolve_with_worker(env, event, context, target, active.clone())?
         {
             return Ok(Some(decision));
         }

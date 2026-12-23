@@ -234,27 +234,26 @@ test("a CRLF file still shows the edit diff for a Unix oldText", async () => {
       getAllTools: () => [],
     } as never);
 
-    await handlers.get("tool_call")!(
-      {
-        toolName: "edit",
-        input: {
-          path: join(project, "file.txt"),
-          edits: [{ oldText: "alpha\nbeta", newText: "ALPHA\nBETA" }],
+    const edit = {
+      toolName: "edit",
+      toolCallId: "crlf-preview-edit",
+      input: {
+        path: join(project, "file.txt"),
+        edits: [{ oldText: "alpha\nbeta", newText: "ALPHA\nBETA" }],
+      },
+    };
+    await handlers.get("tool_call")!(edit, {
+      cwd: project,
+      hasUI: true,
+      mode: "json",
+      sessionId: "crlf-edit-session",
+      ui: {
+        confirm: (_title: string, body: string) => {
+          promptBody = body;
+          return Promise.resolve(false);
         },
       },
-      {
-        cwd: project,
-        hasUI: true,
-        mode: "json",
-        sessionId: "crlf-edit-session",
-        ui: {
-          confirm: (_title: string, body: string) => {
-            promptBody = body;
-            return Promise.resolve(false);
-          },
-        },
-      },
-    );
+    });
 
     assert.doesNotMatch(promptBody, /oldText was not found/);
     assert.match(promptBody, /ALPHA/);

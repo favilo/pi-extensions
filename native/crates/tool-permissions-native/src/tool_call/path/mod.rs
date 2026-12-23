@@ -5,8 +5,8 @@ mod preview;
 pub(crate) mod read;
 pub(crate) mod write;
 
-use super::{ToolDecision, review::ReviewTool};
-use crate::audit::storage::append_permission_record;
+use super::{ToolDecision, custom::WORKER_FAILURE, review::ReviewTool};
+use crate::{audit::storage::append_permission_record, regress_worker::WorkerFailure};
 use napi::bindgen_prelude::{Function, JsObjectValue, Object, Unknown};
 use napi::{Env, JsValue, Result};
 use pi_api::NodeHost;
@@ -33,6 +33,15 @@ impl<'a> PathAudit<'a> {
             tool,
             cwd,
         }
+    }
+
+    fn deny_worker(&self, path: &str, cause: WorkerFailure) -> ToolDecision {
+        self.record(Some(path), "deny_policy_worker", Some(cause.audit_reason()));
+        let reason = match cause {
+            WorkerFailure::Cancelled => "Permission policy evaluation was cancelled.",
+            _ => WORKER_FAILURE,
+        };
+        ToolDecision::Deny(reason.into())
     }
 
     fn record(&self, path: Option<&str>, decision: &str, reason: Option<&str>) {

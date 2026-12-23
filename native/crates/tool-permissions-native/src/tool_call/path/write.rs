@@ -1,5 +1,11 @@
 //! Native path and policy decisions for registered writes and edits.
 
+mod worker;
+
+pub(crate) use worker::{
+    MutationWorkerStart, PreflightedEdit, WorkerMutation, WorkerMutationTarget,
+};
+
 use super::{
     PathAudit, adopt_decision, normalized_arguments,
     preview::{prepare_edit_preview, prepare_write_preview},
@@ -10,7 +16,7 @@ use crate::policy::{ArgumentPolicy, decision_for_arguments};
 use crate::tool_call::{
     ToolDecision,
     review::{DestinationReview, PolicyWarning, ReviewTool},
-    scope::{PolicyError, Scope, ScopedDecision},
+    scope::{PolicyDiagnostic, PolicyError, Scope, ScopedDecision},
 };
 use napi::bindgen_prelude::{JsObjectValue, Object};
 use napi::{Env, Result};
@@ -83,7 +89,7 @@ pub(crate) fn authorize(
 ) -> Result<ToolDecision> {
     let (mutation, formatter) = presentation;
     let tool = mutation.tool();
-    let mut input: Object = event.get_named_property("input")?;
+    let input: Object = event.get_named_property("input")?;
     let resolved;
     let (destination, edit) = match mutation {
         Mutation::Write => {
@@ -96,31 +102,94 @@ pub(crate) fn authorize(
         }
         Mutation::Edit(destination, contents) => (destination, Some(contents)),
     };
-    let Destination {
-        target,
-        requested,
-        cwd,
-    } = destination;
-    let audit = PathAudit::new(env, node, tool, cwd);
-    let fs = node.file_system();
-    let Ok(Some((arguments, normalized))) = normalized_arguments(env, &input, &target.path) else {
+    let Ok(Some((arguments, normalized))) =
+        normalized_arguments(env, &input, &destination.target.path)
+    else {
         return Ok(ToolDecision::Delegate);
     };
     let scope = Scope {
         env: &env,
-        fs,
+        fs: node.file_system(),
         project,
     };
-    let configured = match scope.decide(&target.cwd, |source| {
+    let configured = match scope.decide(&destination.target.cwd, |source| {
         decision_for_arguments(env, source, &normalized, &arguments, ArgumentPolicy::Write)
     }) {
+        Ok(configured) => Ok(configured),
+        Err(PolicyError::Diagnostic(diagnostic)) => Err(diagnostic),
+        Err(_) => return Ok(ToolDecision::Delegate),
+    };
+    settle_mutation(
+        MutationPresentation {
+            env,
+            node,
+            event,
+            context,
+            tui_available,
+            formatter,
+        },
+        PreparedMutation {
+            destination,
+            tool,
+            edit,
+            normalized,
+        },
+        input,
+        configured,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MutationPresentation<'a, 'js> {
+    pub(crate) env: Env,
+    pub(crate) node: &'a NodeHost,
+    pub(crate) event: &'a Object<'js>,
+    pub(crate) context: &'a Object<'js>,
+    pub(crate) tui_available: bool,
+    pub(crate) formatter: Option<&'a TextDiff>,
+}
+
+struct PreparedMutation<'a> {
+    destination: &'a Destination,
+    tool: ReviewTool,
+    edit: Option<EditContents>,
+    normalized: serde_json::Value,
+}
+
+fn settle_mutation(
+    presentation: MutationPresentation<'_, '_>,
+    mutation: PreparedMutation<'_>,
+    mut input: Object,
+    configured: std::result::Result<ScopedDecision, PolicyDiagnostic>,
+) -> Result<ToolDecision> {
+    let MutationPresentation {
+        env,
+        node,
+        event,
+        context,
+        tui_available,
+        formatter,
+    } = presentation;
+    let PreparedMutation {
+        destination:
+            Destination {
+                target,
+                requested,
+                cwd,
+            },
+        tool,
+        edit,
+        normalized,
+    } = mutation;
+    let audit = PathAudit::new(env, node, tool, cwd);
+    let fs = node.file_system();
+    let configured = match configured {
         Ok(configured) => configured,
-        Err(PolicyError::Diagnostic(diagnostic)) => {
+        Err(diagnostic) => {
             let decision =
                 diagnostic.into_decision(env, node, event, context, cwd.clone(), tui_available)?;
             return adopt_decision(&mut input, &target.path, decision);
         }
-        Err(_) => return Ok(ToolDecision::Delegate),
     };
     let headless = matches!(context.get::<bool>("hasUI"), Ok(Some(false)));
     if let Some(diagnostic) = target.diagnostic.as_ref().filter(|_| {

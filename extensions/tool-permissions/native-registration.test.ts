@@ -1823,8 +1823,15 @@ test("Rust never allows unparsed Bash syntax headlessly based on a broad allow o
   assert.match(records.at(-2)?.reason, /unsupported syntax/);
 });
 
-test("Rust blocks an inapplicable edit before configured allow and YOLO", async (t) => {
-  const fixture = createExportFixture(t, { yolo: true });
+test("Rust blocks an inapplicable edit before starting the worker, applying allow rules, or YOLO", async (t) => {
+  let policyJobs = 0;
+  const fixture = createExportFixture(t, {
+    yolo: true,
+    async evaluatePolicy() {
+      policyJobs++;
+      assert.fail("a failed edit preflight must not start policy evaluation");
+    },
+  });
   writeFileSync(
     join(fixture.root, "permissions.toml"),
     "[permissions.write]\nallow = [{}]\n",
@@ -1838,6 +1845,7 @@ test("Rust blocks an inapplicable edit before configured allow and YOLO", async 
   assert.equal(typeof diagnostic, "string");
   const edit = await fixture.editPath("existing.txt", edits);
 
+  assert.equal(policyJobs, 0);
   assert.equal(edit.delegated, false);
   assert.equal(edit.path, path);
   assert.ok(edit.result && typeof edit.result === "object");
@@ -1850,6 +1858,77 @@ test("Rust blocks an inapplicable edit before configured allow and YOLO", async 
   assert.equal(audit.path, path);
   assert.equal(audit.reason, edit.result.reason);
   assert.equal(readFileSync(file, "utf8"), "original\n");
+});
+
+test("the worker leaves containment, ignore checks, and approval prompts to Rust", async (t) => {
+  const { evaluatePolicyBatch } = await import("./permission-match-worker.ts");
+  const reviews: unknown[] = [];
+  const fixture = createExportFixture(t, {
+    evaluatePolicy: async ({ signal, ...request }) => ({
+      outcomes: await evaluatePolicyBatch(request, {
+        timeoutMs: 5_000,
+        signal,
+      }),
+    }),
+    async presentPermissionReview(review) {
+      reviews.push(review);
+      return { decision: "deny" };
+    },
+  });
+  const cwd = join(fixture.root, "project", "nested");
+  const inside = join(cwd, "inside.txt");
+  const outside = join(fixture.root, "outside.txt");
+  writeFileSync(inside, "unchanged\n");
+  writeFileSync(outside, "unchanged\n");
+  const context = { mode: "tui", hasUI: true };
+  assert.equal(
+    (await fixture.readPath("inside.txt", undefined, context)).result,
+    undefined,
+  );
+  assert.equal(reviews.length, 0, "contained reads do not prompt");
+  const external = await fixture.readPath(
+    "../../outside.txt",
+    undefined,
+    context,
+  );
+  assert.deepEqual(external.result, {
+    block: true,
+    reason: "User denied external read path.",
+  });
+  assert.equal(external.path, realpathSync(outside));
+  assert.equal(reviews.length, 1);
+  for (const path of ["inside.txt", "../../outside.txt"]) {
+    const write = await fixture.writePath(path, "unchanged\n", context);
+    assert.deepEqual(write.result, {
+      block: true,
+      reason: "User denied write.",
+    });
+    assert.equal(write.delegated, false);
+  }
+  assert.equal(
+    reviews.length,
+    3,
+    "unmatched local and external writes both prompt",
+  );
+  writeFileSync(
+    join(fixture.root, "permissions.toml"),
+    "[permissions.write]\nallow = [{}]\n",
+  );
+  assert.equal(
+    (await fixture.writePath("inside.txt", "unchanged\n", context)).result,
+    undefined,
+  );
+  assert.equal(reviews.length, 3, "a matching write allow does not prompt");
+  const ignore = join(cwd, ".aiignore");
+  writeFileSync(ignore, "inside.txt\n");
+  const ignored = await fixture.writePath("inside.txt", "unchanged\n", context);
+  assert.deepEqual(ignored.result, {
+    block: true,
+    reason: `Blocked write: inside.txt is matched by ${realpathSync(ignore)}.`,
+  });
+  assert.equal(reviews.length, 3, "ignore denial is not an approval prompt");
+  assert.equal(readFileSync(inside, "utf8"), "unchanged\n");
+  assert.equal(readFileSync(outside, "utf8"), "unchanged\n");
 });
 
 test("Rust reviews a valid edit with Pi's diff without writing the file", async (t) => {

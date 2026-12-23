@@ -1,4 +1,5 @@
 import "../test-support/forbid-fetch.ts";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +35,7 @@ const theme = new Proxy(
 );
 
 async function denialHarness(): Promise<Harness> {
+  initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-edit-denial-agent-"));
   writeFileSync(
     join(agentDir, "permissions.toml"),
@@ -127,7 +129,7 @@ test("a denied edit without steering blocks with the canonical denial reason", a
     const input = { ...VALID_EDIT(), path: join(harness.project, "file.txt") };
     // Ctrl+D at the prompt: deny without steering text.
     const result = await harness.toolCall(
-      { toolName: "edit", input },
+      { toolName: "edit", toolCallId: "deny-edit", input },
       promptingCtx(harness.project, ["\x04"]),
     );
 
@@ -144,7 +146,7 @@ test("a denied edit with steering embeds the reason in the invocation-bound resu
     const input = { ...VALID_EDIT(), path: join(harness.project, "file.txt") };
     // Tab enters steering mode, type the reason, Ctrl+D denies with steering.
     const result = await harness.toolCall(
-      { toolName: "edit", input },
+      { toolName: "edit", toolCallId: "deny-edit-with-steering", input },
       promptingCtx(harness.project, [
         "\t",
         ...typeText("do not touch this file"),

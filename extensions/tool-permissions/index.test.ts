@@ -1398,7 +1398,7 @@ allow = [{}]
   }
 });
 
-test("the fallback permission prompt renders a write diff exceeding 1000 lines in full", async () => {
+test("the native permission prompt renders a write diff exceeding 1000 lines in full", async () => {
   initTheme("dark", false);
   const agentDir = mkdtempSync(join(tmpdir(), "pi-permissions-huge-body-"));
   writeFileSync(
@@ -1440,42 +1440,44 @@ test("the fallback permission prompt renders a write diff exceeding 1000 lines i
       (_, i) => `line ${i}`,
     ).join("\n");
     let rendered = "";
-    const result = await handlers.get("tool_call")!(
-      { toolName: "write", input: { path: "huge.txt", content: hugeContent } },
-      {
-        cwd: project,
-        hasUI: true,
-        mode: "tui",
-        sessionId: "huge-body-session",
-        ui: {
-          custom<T>(
-            factory: (
-              tui: { requestRender(): void },
-              theme: unknown,
-              keybindings: unknown,
-              done: (value: T) => void,
-            ) => {
-              render(width: number): string[];
-              handleInput(input: string): void;
-            },
-          ) {
-            return new Promise<T>((resolve) => {
-              const component = factory(
-                { requestRender() {} },
-                {
-                  fg: (_style: string, text: string) => text,
-                  bold: (text: string) => text,
-                },
-                {},
-                resolve,
-              );
-              rendered = component.render(120).join("\n");
-              queueMicrotask(() => component.handleInput("\x04"));
-            });
+    const write = {
+      toolName: "write",
+      toolCallId: "huge-write-preview",
+      input: { path: "huge.txt", content: hugeContent },
+    };
+    const result = await handlers.get("tool_call")!(write, {
+      cwd: project,
+      hasUI: true,
+      mode: "tui",
+      sessionId: "huge-body-session",
+      ui: {
+        custom<T>(
+          factory: (
+            tui: { requestRender(): void },
+            theme: unknown,
+            keybindings: unknown,
+            done: (value: T) => void,
+          ) => {
+            render(width: number): string[];
+            handleInput(input: string): void;
           },
+        ) {
+          return new Promise<T>((resolve) => {
+            const component = factory(
+              { requestRender() {} },
+              {
+                fg: (_style: string, text: string) => text,
+                bold: (text: string) => text,
+              },
+              {},
+              resolve,
+            );
+            rendered = component.render(120).join("\n");
+            queueMicrotask(() => component.handleInput("\x04"));
+          });
         },
       },
-    );
+    });
 
     assert.deepEqual(result, { block: true, reason: "User denied write." });
     assert.match(rendered, /line 1004/);
